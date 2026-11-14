@@ -13,6 +13,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from agent_desk import alerts
 from agent_desk.config import PROJECT_ROOT, Settings, load_settings
 from agent_desk.data.cache import DataCache
 from agent_desk.data.calendar import CalendarService, NasdaqCalendar
@@ -45,7 +46,7 @@ def build(settings: Settings, dry_run: bool) -> tuple[Orchestrator, EventLog]:
         # Replay data cached by real runs when there is any; never write to the real database.
         source = EventLog(settings.db_file) if settings.db_file.exists() else log
         cache = DataCache(source, offline=True)
-        llm, feed = DemoLLM(), None
+        llm, feed, venue, notifier = DemoLLM(), None, None, None
     else:
         from agent_desk.llm import make_client
         from agent_desk.market import OandaFeed
@@ -57,6 +58,12 @@ def build(settings: Settings, dry_run: bool) -> tuple[Orchestrator, EventLog]:
         cache = DataCache(log)
         llm = make_client(settings)
         feed = OandaFeed(secrets.oanda_api_token, secrets.oanda_account_id, secrets.oanda_env)
+        venue = None
+        if settings.execution.mirror_to_oanda:
+            from agent_desk.oanda_trading import OandaTrader
+
+            venue = OandaTrader(secrets.oanda_api_token, secrets.oanda_account_id, secrets.oanda_env)  # practice only
+        notifier = alerts.make_notifier(secrets.telegram_bot_token, secrets.telegram_chat_id)
 
     orchestrator = Orchestrator(
         settings,
@@ -67,6 +74,8 @@ def build(settings: Settings, dry_run: bool) -> tuple[Orchestrator, EventLog]:
         log,
         dry_run=dry_run,
         playbook=playbook,
+        venue=venue,
+        notifier=notifier,
     )
     return orchestrator, log
 
@@ -75,6 +84,9 @@ def run_once(settings: Settings, dry_run: bool, pairs: list[str] | None) -> Cycl
     orchestrator, log = build(settings, dry_run)
     try:
         return orchestrator.run_cycle(pairs)
+    except Exception as exc:  # the cycle died: say so on the phone, then fail loudly as before
+        orchestrator.alert(alerts.cycle_error("cycle", f"{type(exc).__name__}: {exc}"))
+        raise
     finally:
         log.close()
 
@@ -95,7 +107,8 @@ def main(argv: list[str] | None = None) -> int:
         run = next_run(settings)
         print(f"Next scheduled cycle: {run:%a %d %b %Y %H:%M} {settings.schedule.timezone} "
               f"({run.astimezone(ZoneInfo('Europe/London')):%H:%M} UK).")
-        print("The daily scheduler arrives in session 3. For now run a cycle with --once (add --dry-run to test offline).")
+        print("Run a cycle now with --once (add --dry-run to test offline). To run it every weekday at 13:00 UK, "
+              "install the Windows scheduled task: scripts\\install_schedule.ps1")
         return 0
 
     pairs = [p.strip() for p in args.pairs.split(",") if p.strip()] if args.pairs else None

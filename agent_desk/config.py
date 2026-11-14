@@ -44,12 +44,15 @@ class RiskSettings(BaseModel):
     max_instrument_leverage: float = 3.0
     daily_loss_limit_pct: float = 2.0
     min_reward_to_risk: float = 2.0
+    max_stop_atr: float = 1.5               # playbook: no stop wider than this x daily ATR
     min_conviction: float = 0.55
 
 
 class ExecutionSettings(BaseModel):
     slippage_pips: float = 0.2
     max_quote_age_minutes: float = 15.0     # older than this = market closed, nothing is executed
+    mirror_to_oanda: bool = False           # also place every order on the OANDA practice account
+    reconcile_closed_count: int = 50        # how many recently closed OANDA trades to fetch each cycle
 
 
 class StorageSettings(BaseModel):
@@ -66,7 +69,7 @@ class BudgetSettings(BaseModel):
     max_tokens_per_cycle: int = 120_000     # input + output; no new LLM calls past this
     # USD per million tokens (input, output), matched by substring of the model name
     prices: dict[str, tuple[float, float]] = Field(
-        default_factory=lambda: {"haiku": (1.0, 5.0), "sonnet": (3.0, 15.0), "opus": (5.0, 25.0)}
+        default_factory=lambda: {"haiku": (0.10, 0.50), "sonnet": (2.0, 10.0), "opus": (4.0, 20.0)}
     )
 
 
@@ -129,6 +132,8 @@ class Secrets(BaseModel):
     oanda_api_token: str = ""
     oanda_account_id: str = ""
     oanda_env: str = "practice"
+    telegram_bot_token: str = ""
+    telegram_chat_id: str = ""
 
 
 class Settings(BaseModel):
@@ -175,5 +180,7 @@ def load_settings(path: Path | str = DEFAULT_SETTINGS, env_file: Path | str | No
         "oanda_api_token": os.getenv("OANDA_API_TOKEN", "").strip(),
         "oanda_account_id": os.getenv("OANDA_ACCOUNT_ID", "").strip(),
         "oanda_env": os.getenv("OANDA_ENV", "practice").strip() or "practice",
+        "telegram_bot_token": os.getenv("TELEGRAM_BOT_TOKEN", "").strip(),
+        "telegram_chat_id": os.getenv("TELEGRAM_CHAT_ID", "").strip(),
     }
     return Settings.model_validate(data)

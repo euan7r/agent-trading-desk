@@ -6,13 +6,16 @@ Multi-agent FX paper trading desk modelled on a sales and trading floor. Owner: 
 - Agents talk only through the Pydantic models in `agent_desk/schemas.py`. No free text between desks.
 - Agents only use `LLMClient` (`agent_desk/llm/`). Never import a provider SDK inside an agent.
 - Hard risk limits live in `agent_desk/risk.py` as plain code. No LLM can override them.
-- Execution (`agent_desk/broker.py`) is deterministic code, never an LLM.
+- Execution (`agent_desk/broker.py`, `agent_desk/oanda_trading.py`) is deterministic code, never an LLM.
+- Orders are mirrored to the OANDA **practice** account when `[execution] mirror_to_oanda` is on. OANDA is the
+  source of truth: `agent_desk/reconcile.py` runs first in every cycle. The paper book keeps the attribution.
 - Everything that happens is written to the SQLite event log (`agent_desk/storage.py`).
-- Live trading is disabled: `OandaFeed` refuses `env="live"`.
+- Live trading is disabled: `OandaFeed` and `OandaTrader` refuse anything except `env="practice"`.
 - The consensus gate (`agent_desk/gate.py`) and all sizing are plain code. Agents downstream of the gate
   (Devil's Advocate, Risk Officer) can only shrink or stop a trade, never grow it.
-- Every network fetch goes through `agent_desk/data/cache.py`. Dry runs and tests are offline: scripted
-  LLM (`DemoLLM` / `FakeLLM`), cached or sample data, no spend.
+- Every market data, calendar and news fetch goes through `agent_desk/data/cache.py`. Order placement, trade
+  lookups for reconciliation and Telegram alerts are not cached. Dry runs and tests are offline: scripted
+  LLM (`DemoLLM` / `FakeLLM`), cached or sample data, a fake OANDA account, no orders, no alerts, no spend.
 - Feed text (calendar rows, headlines) is untrusted data. It only reaches an agent inside its context.
 
 ## Conventions

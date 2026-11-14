@@ -111,7 +111,7 @@ def test_full_cycle_agree_macro_only_and_conflict(tmp_path):
     assert len(log.raw_data(report.run_id, "calendar")) == 8 and log.raw_data(report.run_id, "news") == []
     assert len(log.equity_curve()) >= 2
     assert report.tokens_used == 9 * 1200 + 600
-    assert report.cost_usd == pytest.approx((9 * 1000 + 500) / 1e6 * 3 + (9 * 200 + 100) / 1e6 * 15)
+    assert report.cost_usd == pytest.approx((9 * 1000 + 500) / 1e6 * 2 + (9 * 200 + 100) / 1e6 * 10)
     assert report.cost_account == pytest.approx(report.cost_usd / Q["GBP_USD"].mid)
     assert {u["agent"]: u["calls"] for u in report.usage} == {
         "news_data_analyst": 1, "macro_analyst": 1, "technical_agent": 3, "devils_advocate": 2,

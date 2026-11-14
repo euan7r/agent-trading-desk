@@ -62,7 +62,8 @@ CREATE TABLE IF NOT EXISTS closed_trades (
     gate_path         TEXT,     -- agree (macro and technical) or macro_only
     conviction        REAL,     -- final conviction, after the Devil's Advocate
     advocate_reduced  INTEGER NOT NULL DEFAULT 0,
-    officer_reduced   INTEGER NOT NULL DEFAULT 0
+    officer_reduced   INTEGER NOT NULL DEFAULT 0,
+    oanda_trade_id    TEXT      -- the mirrored trade on OANDA practice; NULL = paper only
 );
 
 -- Every view the Technical agent produced, traded or not, and where its pair ended up.
@@ -116,6 +117,7 @@ CLOSED_TRADE_COLUMNS = {
     "conviction": "REAL",
     "advocate_reduced": "INTEGER NOT NULL DEFAULT 0",
     "officer_reduced": "INTEGER NOT NULL DEFAULT 0",
+    "oanda_trade_id": "TEXT",
 }
 
 
@@ -177,12 +179,13 @@ class EventLog:
         self._exec(
             "INSERT INTO closed_trades (instrument, side, units, entry_price, exit_price, pnl, reason,"
             " opened_at, closed_at, proposal_id, setup, initial_risk, r_multiple, gate_path, conviction,"
-            " advocate_reduced, officer_reduced) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " advocate_reduced, officer_reduced, oanda_trade_id)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 t.instrument, t.side.value, t.units, t.entry_price, t.exit_price, t.pnl, t.reason,
                 t.opened_at.isoformat(), t.closed_at.isoformat(), t.proposal_id,
                 t.setup.value, t.initial_risk, t.r_multiple, t.gate_path.value if t.gate_path else None,
-                t.conviction, int(t.advocate_reduced), int(t.officer_reduced),
+                t.conviction, int(t.advocate_reduced), int(t.officer_reduced), t.oanda_trade_id,
             ),
         )
 
