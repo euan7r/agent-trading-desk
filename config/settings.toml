@@ -21,7 +21,7 @@ max_open_positions = 3
 max_gross_leverage = 5.0             # total notional / equity
 max_instrument_leverage = 3.0        # notional in one instrument / equity
 daily_loss_limit_pct = 2.0           # kill switch: no new trades past this daily loss
-min_reward_to_risk = 1.5
+min_reward_to_risk = 2.0             # playbook: every setup needs at least 2R
 min_conviction = 0.55                # ideas below this never reach the book
 
 [execution]

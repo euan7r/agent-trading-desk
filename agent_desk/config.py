@@ -43,7 +43,7 @@ class RiskSettings(BaseModel):
     max_gross_leverage: float = 5.0
     max_instrument_leverage: float = 3.0
     daily_loss_limit_pct: float = 2.0
-    min_reward_to_risk: float = 1.5
+    min_reward_to_risk: float = 2.0
     min_conviction: float = 0.55
 
 
