@@ -6,9 +6,12 @@ Usage (from the project folder):
 
 import os
 import sys
+from pathlib import Path
 
 import requests
-from dotenv import load_dotenv
+from dotenv import dotenv_values, load_dotenv
+
+ENV_PATH = Path(__file__).resolve().parent.parent / ".env"
 
 HOSTS = {
     "practice": "https://api-fxpractice.oanda.com",
@@ -17,12 +20,18 @@ HOSTS = {
 
 
 def main() -> None:
-    load_dotenv()
-    token = os.getenv("OANDA_API_TOKEN")
-    env = os.getenv("OANDA_ENV", "practice")
+    if not ENV_PATH.exists():
+        sys.exit(f"No .env file found at {ENV_PATH}")
+
+    load_dotenv(ENV_PATH, override=True)
+    token = (os.getenv("OANDA_API_TOKEN") or "").strip()
+    env = (os.getenv("OANDA_ENV") or "practice").strip()
 
     if not token:
-        sys.exit("OANDA_API_TOKEN is missing. Add it to your .env file first.")
+        found = {k: ("set" if v else "empty") for k, v in dotenv_values(ENV_PATH).items()}
+        print(f"Read {ENV_PATH}")
+        print(f"Keys found (values hidden): {found or 'none'}")
+        sys.exit("OANDA_API_TOKEN is missing or empty. Check the line reads OANDA_API_TOKEN=yourtoken and the file is saved.")
     if env not in HOSTS:
         sys.exit(f"OANDA_ENV must be 'practice' or 'live', got '{env}'.")
 
