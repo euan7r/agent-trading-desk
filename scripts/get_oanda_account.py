@@ -6,6 +6,7 @@ Usage (from the project folder):
 
 import os
 import sys
+import time
 from pathlib import Path
 
 import requests
@@ -35,11 +36,29 @@ def main() -> None:
     if env not in HOSTS:
         sys.exit(f"OANDA_ENV must be 'practice' or 'live', got '{env}'.")
 
-    resp = requests.get(
-        f"{HOSTS[env]}/v3/accounts",
-        headers={"Authorization": f"Bearer {token}"},
-        timeout=10,
-    )
+    resp = None
+    for attempt in range(1, 4):
+        try:
+            resp = requests.get(
+                f"{HOSTS[env]}/v3/accounts",
+                headers={"Authorization": f"Bearer {token}"},
+                timeout=15,
+            )
+        except requests.RequestException as exc:
+            print(f"Attempt {attempt}: could not reach OANDA ({exc.__class__.__name__}).")
+            resp = None
+        if resp is not None and resp.status_code < 500:
+            break
+        if resp is not None:
+            print(f"Attempt {attempt}: OANDA server error {resp.status_code}.")
+        if attempt < 3:
+            time.sleep(5)
+
+    if resp is None or resp.status_code >= 500:
+        sys.exit(
+            "OANDA's server isn't responding. This is on their side, not your token. "
+            "Their practice API often has maintenance at weekends, so try again later."
+        )
     if resp.status_code == 401:
         sys.exit("OANDA rejected the token. Check it was copied fully and is a practice token.")
     resp.raise_for_status()
