@@ -1,0 +1,220 @@
+"""The shared language of the desk.
+
+Every agent reads and writes these models. Free text between agents is where
+multi-agent systems break, so anything that crosses a desk boundary is typed
+and validated here.
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime, timezone
+from enum import StrEnum
+
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def new_id(prefix: str) -> str:
+    return f"{prefix}_{uuid.uuid4().hex[:10]}"
+
+
+class Side(StrEnum):
+    LONG = "long"
+    SHORT = "short"
+
+    @property
+    def sign(self) -> int:
+        return 1 if self is Side.LONG else -1
+
+
+class Horizon(StrEnum):
+    INTRADAY = "intraday"
+    DAYS = "days"
+    WEEKS = "weeks"
+
+
+# ---------------------------------------------------------------- market data
+
+
+class Quote(BaseModel):
+    instrument: str
+    bid: float = Field(gt=0)
+    ask: float = Field(gt=0)
+    time: datetime = Field(default_factory=utcnow)
+
+    @model_validator(mode="after")
+    def _ask_above_bid(self) -> Quote:
+        if self.ask < self.bid:
+            raise ValueError("ask must be >= bid")
+        return self
+
+    @property
+    def mid(self) -> float:
+        return (self.bid + self.ask) / 2
+
+    @property
+    def spread(self) -> float:
+        return self.ask - self.bid
+
+
+class Candle(BaseModel):
+    time: datetime
+    open: float
+    high: float
+    low: float
+    close: float
+    volume: int = 0
+    complete: bool = True
+
+
+# ---------------------------------------------------------------- research → structuring
+
+
+class TradeIdea(BaseModel):
+    """A directional view from a research agent. No sizing yet."""
+
+    id: str = Field(default_factory=lambda: new_id("idea"))
+    created_at: datetime = Field(default_factory=utcnow)
+    desk: str = "fx"
+    author: str = Field(description="Agent that produced the idea")
+    instrument: str = Field(description="OANDA format, e.g. EUR_USD")
+    direction: Side
+    thesis: str = Field(min_length=20, description="Why this trade, in two to five sentences")
+    catalysts: list[str] = Field(default_factory=list, description="Events or data that could move it")
+    invalidation: str = Field(min_length=5, description="What would prove the thesis wrong")
+    conviction: float = Field(ge=0, le=1, description="0 to 1")
+    horizon: Horizon = Horizon.DAYS
+
+    @field_validator("instrument")
+    @classmethod
+    def _instrument_format(cls, v: str) -> str:
+        v = v.upper().replace("/", "_")
+        parts = v.split("_")
+        if len(parts) != 2 or not all(len(p) == 3 for p in parts):
+            raise ValueError("instrument must look like EUR_USD")
+        return v
+
+
+class TradeProposal(BaseModel):
+    """A structured, sized trade ready for the risk desk."""
+
+    id: str = Field(default_factory=lambda: new_id("prop"))
+    idea_id: str
+    created_at: datetime = Field(default_factory=utcnow)
+    instrument: str
+    side: Side
+    units: int = Field(gt=0, description="Base currency units, e.g. 10000 = one mini lot")
+    entry_price: float = Field(gt=0, description="Expected entry; market orders fill at bid/ask")
+    stop_loss: float = Field(gt=0)
+    take_profit: float = Field(gt=0)
+    conviction: float = Field(ge=0, le=1)
+    rationale: str = ""
+
+    @model_validator(mode="after")
+    def _levels_consistent(self) -> TradeProposal:
+        if self.side is Side.LONG and not (self.stop_loss < self.entry_price < self.take_profit):
+            raise ValueError("long needs stop < entry < take profit")
+        if self.side is Side.SHORT and not (self.take_profit < self.entry_price < self.stop_loss):
+            raise ValueError("short needs take profit < entry < stop")
+        return self
+
+    @property
+    def stop_distance(self) -> float:
+        return abs(self.entry_price - self.stop_loss)
+
+    @property
+    def reward_to_risk(self) -> float:
+        return abs(self.take_profit - self.entry_price) / self.stop_distance
+
+
+# ---------------------------------------------------------------- risk
+
+
+class RiskCheck(BaseModel):
+    name: str
+    passed: bool
+    detail: str
+
+
+class RiskVerdict(BaseModel):
+    proposal_id: str
+    approved: bool
+    checks: list[RiskCheck]
+    created_at: datetime = Field(default_factory=utcnow)
+
+    @property
+    def failures(self) -> list[RiskCheck]:
+        return [c for c in self.checks if not c.passed]
+
+    def summary(self) -> str:
+        if self.approved:
+            return "APPROVED"
+        return "REJECTED: " + "; ".join(f"{c.name} ({c.detail})" for c in self.failures)
+
+
+# ---------------------------------------------------------------- execution
+
+
+class Order(BaseModel):
+    id: str = Field(default_factory=lambda: new_id("ord"))
+    proposal_id: str | None = None
+    instrument: str
+    side: Side
+    units: int = Field(gt=0)
+    stop_loss: float | None = None
+    take_profit: float | None = None
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class Fill(BaseModel):
+    order_id: str
+    instrument: str
+    side: Side
+    units: int
+    price: float
+    time: datetime = Field(default_factory=utcnow)
+    realised_pnl: float = 0.0  # account currency, non-zero when the fill reduces a position
+
+
+class Position(BaseModel):
+    instrument: str
+    units: int  # signed: positive long, negative short
+    avg_price: float
+    stop_loss: float | None = None
+    take_profit: float | None = None
+    opened_at: datetime = Field(default_factory=utcnow)
+    proposal_id: str | None = None
+
+    @property
+    def side(self) -> Side:
+        return Side.LONG if self.units > 0 else Side.SHORT
+
+
+class ClosedTrade(BaseModel):
+    instrument: str
+    side: Side
+    units: int
+    entry_price: float
+    exit_price: float
+    pnl: float  # account currency
+    reason: str
+    opened_at: datetime
+    closed_at: datetime = Field(default_factory=utcnow)
+    proposal_id: str | None = None
+
+
+class PortfolioSnapshot(BaseModel):
+    time: datetime = Field(default_factory=utcnow)
+    balance: float
+    unrealised_pnl: float
+    equity: float
+    day_start_equity: float
+    positions: list[Position]
+
+    @property
+    def daily_pnl(self) -> float:
+        return self.equity - self.day_start_equity

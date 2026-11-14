@@ -1,0 +1,100 @@
+import pytest
+
+from agent_desk.risk import RiskEngine, size_for_risk
+from agent_desk.schemas import PortfolioSnapshot, Position, Side, TradeProposal
+
+EQUITY = 100_000.0
+
+
+def snap(positions=None, equity=EQUITY, day_start=EQUITY):
+    return PortfolioSnapshot(
+        balance=equity, unrealised_pnl=0.0, equity=equity, day_start_equity=day_start, positions=positions or []
+    )
+
+
+def proposal(**kw):
+    base = dict(
+        idea_id="idea_x", instrument="EUR_USD", side=Side.LONG, units=50_000,
+        entry_price=1.0800, stop_loss=1.0750, take_profit=1.0900, conviction=0.7,
+    )
+    base.update(kw)
+    return TradeProposal(**base)
+
+
+def failed(verdict):
+    return {c.name for c in verdict.failures}
+
+
+@pytest.fixture
+def engine(limits):
+    return RiskEngine(limits, "GBP")
+
+
+def test_clean_trade_is_approved(engine, quotes):
+    v = engine.evaluate(proposal(), snap(), quotes)
+    assert v.approved, v.summary()
+
+
+def test_sizing_matches_risk_budget(quotes):
+    conv = 1 / quotes["GBP_USD"].mid
+    units = size_for_risk(EQUITY, 0.5, 0.0050, conv)
+    # 0.5% of 100k = 500 GBP; 50 pips of EUR_USD ≈ 0.004 GBP per unit → ~125k units
+    assert 124_000 <= units <= 125_000
+    assert units % 1000 == 0
+
+
+def test_oversized_trade_rejected(engine, quotes):
+    v = engine.evaluate(proposal(units=500_000), snap(), quotes)
+    assert "risk_per_trade" in failed(v)
+
+
+def test_kill_switch(engine, quotes):
+    v = engine.evaluate(proposal(), snap(equity=97_500, day_start=EQUITY), quotes)
+    assert "daily_loss_limit" in failed(v)
+
+
+def test_low_conviction_and_bad_payoff(engine, quotes):
+    v = engine.evaluate(proposal(conviction=0.4, take_profit=1.0850), snap(), quotes)
+    assert {"min_conviction", "min_reward_to_risk"} <= failed(v)
+
+
+def test_stale_entry_rejected(engine, quotes):
+    v = engine.evaluate(proposal(entry_price=1.0900, stop_loss=1.0850, take_profit=1.1000), snap(), quotes)
+    assert "entry_near_market" in failed(v)
+
+
+def test_stop_inside_spread_rejected(engine, quotes):
+    v = engine.evaluate(proposal(stop_loss=1.07995, take_profit=1.0801), snap(), quotes)
+    assert "stop_outside_spread" in failed(v)
+
+
+def test_cannot_flip_existing_position(engine, quotes):
+    pos = Position(instrument="EUR_USD", units=20_000, avg_price=1.08)
+    p = proposal(side=Side.SHORT, stop_loss=1.0850, take_profit=1.0700)
+    v = engine.evaluate(p, snap([pos]), quotes)
+    assert "no_opposite_position" in failed(v)
+
+
+def test_position_count_limit(engine, quotes):
+    held = [
+        Position(instrument="GBP_USD", units=1000, avg_price=1.25),
+        Position(instrument="USD_JPY", units=1000, avg_price=150.0),
+        Position(instrument="GBP_JPY", units=1000, avg_price=187.5),
+    ]
+    v = engine.evaluate(proposal(), snap(held), quotes)
+    assert "max_open_positions" in failed(v)
+
+
+def test_leverage_limits(engine, quotes):
+    # 280k EUR ≈ 242k GBP notional = 2.4x, fine per instrument; existing GBP_USD pushes gross over 5x
+    big = Position(instrument="GBP_USD", units=300_000, avg_price=1.25)
+    p = proposal(units=280_000, stop_loss=1.0798, take_profit=1.0806, conviction=0.9)
+    v = engine.evaluate(p, snap([big]), quotes)
+    assert "gross_leverage" in failed(v)
+    assert "instrument_leverage" not in failed(v)
+
+
+def test_missing_quote_rejects_without_crashing(engine, quotes):
+    del quotes["EUR_USD"]
+    v = engine.evaluate(proposal(), snap(), quotes)
+    assert not v.approved and "live_quote" in failed(v)

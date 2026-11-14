@@ -1,0 +1,31 @@
+# Desk configuration. Secrets live in .env, never here.
+
+[account]
+currency = "GBP"            # your OANDA account's base currency
+starting_equity = 100000.0
+
+[universe]
+instruments = ["EUR_USD", "GBP_USD", "USD_JPY"]
+
+[llm]
+provider = "anthropic"
+fast_model = "claude-haiku-5-5"      # summaries, classification, routine checks
+default_model = "claude-sonnet-5-5"  # most agents
+deep_model = "claude-opus-5-5"       # research and risk decisions that matter
+max_tokens = 2048
+max_agent_steps = 8                  # tool call rounds before an agent gives up
+
+[risk]
+max_risk_per_trade_pct = 0.5         # % of equity lost if the stop is hit
+max_open_positions = 3
+max_gross_leverage = 5.0             # total notional / equity
+max_instrument_leverage = 3.0        # notional in one instrument / equity
+daily_loss_limit_pct = 2.0           # kill switch: no new trades past this daily loss
+min_reward_to_risk = 1.5
+min_conviction = 0.55                # ideas below this never reach the book
+
+[execution]
+slippage_pips = 0.2                  # added on top of the bid/ask spread in paper fills
+
+[storage]
+db_path = "data/desk.db"
