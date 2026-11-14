@@ -21,3 +21,7 @@ data/*.sqlite
 .idea/
 .DS_Store
 Thumbs.db
+
+# Dry run database and SQLite sidecar files
+data/*.db-wal
+data/*.db-shm
