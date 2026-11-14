@@ -8,6 +8,7 @@ checked against each new set of quotes.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from datetime import datetime
 
 from agent_desk.fx import pip_size, quote_to_account_rate
 from agent_desk.schemas import (
@@ -69,9 +70,13 @@ class PaperBroker:
 
     # ------------------------------------------------------------ execution
 
-    def execute(self, order: Order, quotes: Mapping[str, Quote], reason: str = "order") -> Fill:
-        quote = quotes[order.instrument]
-        price = self._fill_price(order.instrument, order.side, quote)
+    def execute(
+        self, order: Order, quotes: Mapping[str, Quote], reason: str = "order", *,
+        price: float | None = None, oanda_trade_id: str | None = None,
+    ) -> Fill:
+        """Book an order. With `price` (a real fill from OANDA) nothing is simulated: that price is used as is."""
+        if price is None:
+            price = self._fill_price(order.instrument, order.side, quotes[order.instrument])
         conv = quote_to_account_rate(order.instrument, quotes, self.account_ccy)
         signed = order.side.sign * order.units
         pos = self.positions.get(order.instrument)
@@ -86,6 +91,7 @@ class PaperBroker:
                 take_profit=order.take_profit,
                 proposal_id=order.proposal_id,
                 initial_risk=initial_risk(price, order.stop_loss, units, conv),
+                oanda_trade_id=oanda_trade_id,
                 **order.tags(),
             )
 
@@ -117,6 +123,7 @@ class PaperBroker:
                     proposal_id=pos.proposal_id,
                     initial_risk=risk,
                     r_multiple=realised / risk if risk else None,
+                    oanda_trade_id=pos.oanda_trade_id,
                     **pos.tags(),
                 )
             )
@@ -138,7 +145,38 @@ class PaperBroker:
             price=price,
             time=utcnow(),
             realised_pnl=realised,
+            oanda_trade_id=oanda_trade_id,
         )
+
+    def settle_external(
+        self, instrument: str, exit_price: float, pnl: float, reason: str, closed_at: datetime | None = None
+    ) -> ClosedTrade | None:
+        """Close a whole position that OANDA already closed, at OANDA's price and OANDA's realised P&L.
+
+        The setup, gate path, conviction and initial risk stay with the trade, so R is still pnl / initial risk.
+        """
+        pos = self.positions.pop(instrument, None)
+        if pos is None:
+            return None
+        self.balance += pnl
+        trade = ClosedTrade(
+            instrument=pos.instrument,
+            side=pos.side,
+            units=abs(pos.units),
+            entry_price=pos.avg_price,
+            exit_price=exit_price,
+            pnl=pnl,
+            reason=reason,
+            opened_at=pos.opened_at,
+            closed_at=closed_at or utcnow(),
+            proposal_id=pos.proposal_id,
+            initial_risk=pos.initial_risk,
+            r_multiple=pnl / pos.initial_risk if pos.initial_risk else None,
+            oanda_trade_id=pos.oanda_trade_id,
+            **pos.tags(),
+        )
+        self.closed_trades.append(trade)
+        return trade
 
     def close_position(self, instrument: str, quotes: Mapping[str, Quote], reason: str = "manual") -> Fill | None:
         pos = self.positions.get(instrument)
@@ -148,11 +186,14 @@ class PaperBroker:
         return self.execute(Order(instrument=instrument, side=side, units=abs(pos.units)), quotes, reason)
 
     def check_exits(self, quotes: Mapping[str, Quote]) -> list[Fill]:
-        """Close any position whose stop or take profit has been touched."""
+        """Close any paper position whose stop or take profit has been touched.
+
+        Positions mirrored on OANDA are left alone: OANDA closes those and reconciliation books the result.
+        """
         fills = []
         for inst, pos in list(self.positions.items()):
             q = quotes.get(inst)
-            if q is None:
+            if q is None or pos.oanda_trade_id is not None:
                 continue
             px = q.bid if pos.units > 0 else q.ask
             long = pos.units > 0

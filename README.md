@@ -2,7 +2,7 @@
 
 A multi-agent trading firm modelled on a sales and trading desk. Research, structuring, risk and execution agents produce, challenge and size FX trade ideas, which are paper traded against live OANDA prices and tracked against benchmarks.
 
-> Status: session 2, first FX desk. One full research → trade cycle runs end to end on paper. The dashboard and the daily scheduler come next.
+> Status: session 3a. The desk runs a full research → trade cycle, mirrors its orders to the OANDA **practice** account, reconciles against it every cycle, alerts by Telegram and can be scheduled for 13:00 UK on weekdays. Live trading is refused in code. The dashboard comes next.
 
 ## One cycle
 
@@ -19,7 +19,8 @@ Each cycle prints a report (data read, views, gate decisions, risk verdicts, tra
            (calendar: actual vs consensus vs previous, headlines)        ├─▶ consensus gate (code)
                          code computed features ─▶ Technical Agent ──────┘        │
                                                                                   ▼
- paper broker ◀─ Risk Officer ◀─ risk engine (code) ◀─ sizing (code) ◀─ Structurer ◀─ Devil's Advocate
+ execution ◀─ Risk Officer ◀─ risk engine (code) ◀─ sizing (code) ◀─ Structurer ◀─ Devil's Advocate
+ (desk book + OANDA practice)
 ```
 
 **Consensus gate**
@@ -55,6 +56,35 @@ Check both from your machine (free, no LLM calls): `python scripts/check_data_fe
 - A per cycle token budget stops new LLM calls once spent. Each report ends with tokens and estimated cost.
 - One agent failing skips that pair. The cycle always completes and the book is saved after every fill.
 - A pair with an open position is left to its stop and target; no new idea is run on it.
+- No stop wider than 1.5 x daily ATR (`max_stop_atr`): a hard check in the risk engine, as the playbook says.
+- Orders only ever go to the OANDA practice host. `OandaFeed` and `OandaTrader` refuse any other environment.
+
+## Execution on OANDA practice
+
+With `mirror_to_oanda = true` under `[execution]` in `config/settings.toml`, every order the desk executes is also placed on the OANDA practice account as a market order with `stopLossOnFill` and `takeProfitOnFill`. The desk books OANDA's fill price and stores the OANDA trade ID on the position. The desk's own book still holds what each trade was for (setup, gate path, conviction, initial risk).
+
+- **OANDA unavailable** (timeout, 5xx): the order is filled by the paper broker instead and a `mirror_fallback` flag is logged.
+- **OANDA refuses the order** (margin, market halted, stop on the wrong side): nothing is booked, and an `oanda_rejected` flag is logged.
+- **Reconciliation** runs at the start of every cycle. It fetches open and recently closed trades; OANDA is the source of truth. A trade OANDA closed at its stop or target is written to `closed_trades` at OANDA's price and realised P&L, with setup, gate path and R multiple intact. Stops or targets changed on OANDA are copied into the book. Every mismatch (units, levels, a trade only one side knows about) is logged as a `flag` event and printed under FLAGS in the cycle report.
+- Dry runs and tests never touch OANDA: tests use a fake account.
+
+## Alerts (Telegram, optional)
+
+Alerts are sent for a new trade, a closed trade with its R multiple, a cycle error, the kill switch, and a summary of each cycle. They are off when either key is missing, and a failed alert never stops a cycle.
+
+1. In Telegram, open a chat with **@BotFather**, send `/newbot`, and choose a name and a username ending in `bot`. BotFather replies with a token.
+2. Put the token in `.env` as `TELEGRAM_BOT_TOKEN`.
+3. Open your new bot in Telegram and press **Start**.
+4. Run `python scripts/check_telegram.py`. It prints your chat id; put it in `.env` as `TELEGRAM_CHAT_ID`.
+5. Run `python scripts/check_telegram.py` again. It sends a test message.
+
+## Daily schedule (Windows)
+
+```
+powershell -ExecutionPolicy Bypass -File scripts\install_schedule.ps1
+```
+
+This creates a Task Scheduler job, `AgentTradingDesk-Cycle`, that runs one cycle at 13:00 on weekdays using `.venv`, with "run as soon as possible after a missed start" switched on. Output goes to `data/logs/cycle_<date>_<time>.log`. The task uses the PC's local time, which must be UK time, and runs only while you are logged on. Add `-Remove` to delete it, or `-Time 12:30` to change the time.
 
 ## Setup attribution
 
@@ -84,8 +114,11 @@ Per setup it prints the number of trades, win rate, average R, expectancy (accou
 | `agent_desk/data/` | Calendar, news and market data, all through a SQLite cache |
 | `agent_desk/gate.py` | The agreement rule and size multiplier |
 | `agent_desk/orchestrator.py` | Runs the cycle: budget guard, error isolation, sizing |
-| `agent_desk/risk.py` | Eleven hard checks: daily loss kill switch, risk per trade, leverage, position count, payoff, stale levels |
-| `agent_desk/broker.py` | Netting paper broker: bid/ask fills, slippage, stops and targets, P&L in account currency |
+| `agent_desk/risk.py` | Twelve hard checks: daily loss kill switch, risk per trade, leverage, position count, payoff, stale levels, maximum stop in ATRs |
+| `agent_desk/broker.py` | The desk's book: netting paper broker with bid/ask fills, slippage, stops and targets, P&L in account currency; books OANDA fills and closes when mirroring is on |
+| `agent_desk/oanda_trading.py` | Market orders and trade lookups on the OANDA practice account |
+| `agent_desk/reconcile.py` | Start of cycle reconciliation against OANDA, with mismatch flags |
+| `agent_desk/alerts.py` | Telegram alerts |
 | `agent_desk/state.py` | Persists the book so restarts lose nothing |
 | `agent_desk/storage.py` | SQLite event log, data cache, raw inputs per cycle |
 | `agent_desk/run.py`, `agent_desk/report.py` | CLI and the cycle report |

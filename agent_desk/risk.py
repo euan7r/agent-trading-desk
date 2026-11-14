@@ -39,8 +39,16 @@ class RiskEngine:
         conv = quote_to_account_rate(instrument, quotes, self.account_ccy)
         return abs(units) * quotes[instrument].mid * conv
 
+    def daily_loss_limit(self, snap: PortfolioSnapshot) -> float:
+        return snap.day_start_equity * self.limits.daily_loss_limit_pct / 100
+
+    def kill_switch_hit(self, snap: PortfolioSnapshot) -> bool:
+        """True once the day's loss has reached the limit: no new trades until the next trading day."""
+        return snap.daily_pnl <= -self.daily_loss_limit(snap)
+
     def evaluate(
-        self, p: TradeProposal, snap: PortfolioSnapshot, quotes: Mapping[str, Quote]
+        self, p: TradeProposal, snap: PortfolioSnapshot, quotes: Mapping[str, Quote],
+        daily_atr: float | None = None,
     ) -> RiskVerdict:
         L = self.limits
         checks: list[RiskCheck] = []
@@ -53,10 +61,10 @@ class RiskEngine:
         existing = next((pos for pos in snap.positions if pos.instrument == p.instrument), None)
 
         # 1. kill switch
-        loss_limit = snap.day_start_equity * L.daily_loss_limit_pct / 100
+        loss_limit = self.daily_loss_limit(snap)
         check(
             "daily_loss_limit",
-            snap.daily_pnl > -loss_limit,
+            not self.kill_switch_hit(snap),
             f"day P&L {snap.daily_pnl:,.2f} vs limit -{loss_limit:,.2f}",
         )
 
@@ -87,6 +95,13 @@ class RiskEngine:
             p.stop_distance >= 3 * quote.spread,
             f"stop {p.stop_distance:.5f} vs 3x spread {3 * quote.spread:.5f}",
         )
+
+        # playbook: no stop wider than max_stop_atr x daily ATR. No ATR means no way to tell, so it fails.
+        if daily_atr and daily_atr > 0:
+            stop_atr = p.stop_distance / daily_atr
+            check("max_stop_atr", stop_atr <= L.max_stop_atr * (1 + 1e-9), f"stop {stop_atr:.2f}x daily ATR vs max {L.max_stop_atr:.2f}x")
+        else:
+            check("max_stop_atr", False, "no daily ATR to measure the stop against")
 
         # 5. risk per trade
         risk_amount = p.units * p.stop_distance * conv

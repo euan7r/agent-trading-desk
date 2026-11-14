@@ -56,6 +56,8 @@ class CycleReport(BaseModel):
     mode: str                      # "live" or "dry-run"
     market_open: bool = True
     sample_data: bool = False
+    mirror: bool = False           # orders are also placed on the OANDA practice account
+    flags: list[str] = Field(default_factory=list)  # mismatches and fallbacks a human should look at
     data: dict[str, int] = Field(default_factory=dict)
     data_errors: list[str] = Field(default_factory=list)
     brief: DataBrief | None = None
@@ -103,8 +105,15 @@ def render(r: CycleReport) -> str:
         add("SAMPLE DATA: no cached market data, calendar or news found; synthetic data was used.")
     if not r.market_open:
         add("MARKET CLOSED: quotes are stale. Research ran in full; no orders were sent.")
+    if r.mirror:
+        add("MIRROR: orders are also placed on the OANDA practice account; OANDA is the source of truth.")
     for note in r.notes:
         add(f"NOTE: {note}")
+    if r.flags:
+        add("")
+        add(f"FLAGS ({len(r.flags)})")
+        for flag in r.flags:
+            add(f"  ! {flag}")
 
     add("")
     add("DATA READ")
@@ -161,7 +170,8 @@ def render(r: CycleReport) -> str:
             add(f"      risk officer: {p.review.decision.value} x{p.review.effective_multiplier:g}:"
                 f" {'; '.join(p.review.reasons[:2])}")
         if p.fill:
-            add(f"      FILLED {p.fill.side.value} {p.fill.units:,} @ {_px(p.fill.price)}")
+            venue = f" (OANDA practice trade {p.fill.oanda_trade_id})" if p.fill.oanda_trade_id else ""
+            add(f"      FILLED {p.fill.side.value} {p.fill.units:,} @ {_px(p.fill.price)}{venue}")
 
     add("")
     add("BOOK")
@@ -169,8 +179,9 @@ def render(r: CycleReport) -> str:
         add(f"  Equity {r.equity_start.equity:,.2f} → {r.equity_end.equity:,.2f} {r.account_ccy}"
             f" | day P&L {r.equity_end.daily_pnl:+,.2f}")
         for pos in r.equity_end.positions:
+            venue = f" | OANDA {pos.oanda_trade_id}" if pos.oanda_trade_id else (" | paper only" if r.mirror else "")
             add(f"  {pos.instrument}: {pos.units:+,} @ {_px(pos.avg_price)} stop {_px(pos.stop_loss)}"
-                f" target {_px(pos.take_profit)}")
+                f" target {_px(pos.take_profit)}{venue}")
         if not r.equity_end.positions:
             add("  No open positions.")
 

@@ -22,11 +22,14 @@ max_gross_leverage = 5.0             # total notional / equity
 max_instrument_leverage = 3.0        # notional in one instrument / equity
 daily_loss_limit_pct = 2.0           # kill switch: no new trades past this daily loss
 min_reward_to_risk = 2.0             # playbook: every setup needs at least 2R
+max_stop_atr = 1.5                   # playbook: no stop wider than 1.5 x daily ATR (hard check)
 min_conviction = 0.55                # ideas below this never reach the book
 
 [execution]
 slippage_pips = 0.2                  # added on top of the bid/ask spread in paper fills
 max_quote_age_minutes = 15           # quotes older than this mean the market is closed: nothing is executed
+mirror_to_oanda = true               # also place every order on the OANDA practice account (never live)
+reconcile_closed_count = 50          # recently closed OANDA trades fetched at the start of each cycle
 
 [storage]
 db_path = "data/desk.db"
@@ -40,9 +43,9 @@ timezone = "America/New_York"        # 08:00 here is 13:00 UK in winter
 max_tokens_per_cycle = 120000        # input + output across all agents; no new LLM calls past this
 
 [budget.prices]                      # USD per million tokens [input, output], matched on model name.
-haiku = [1.0, 5.0]                   # Estimates for the cost line in the report: check them against
-sonnet = [3.0, 15.0]                 # the current Anthropic price list.
-opus = [5.0, 25.0]
+haiku = [0.10, 0.50]                 # Checked 14 Nov 2026 against platform.claude.com/docs/en/about-claude/pricing
+sonnet = [2.0, 10.0]                 # for Haiku 5.5, Sonnet 5.5 and Opus 5.5. Haiku 5.5 costs 0.50 / 2.50 on
+opus = [4.0, 20.0]                   # prompts over 100,000 tokens; no agent on this desk gets near that.
 
 [gate]
 agree_multiplier = 1.0               # macro and technical agree

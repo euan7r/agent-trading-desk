@@ -11,6 +11,8 @@ from agent_desk.data.calendar import CalendarService
 from agent_desk.data.market import CachedFeed
 from agent_desk.data.news import NewsService
 from agent_desk.llm.base import LLMResponse, ToolUseBlock, Usage
+from agent_desk.market import OandaError
+from agent_desk.oanda_trading import OandaTrade, OrderRejected
 from agent_desk.orchestrator import Orchestrator
 from agent_desk.schemas import CalendarEvent
 from agent_desk.storage import EventLog
@@ -52,7 +54,8 @@ class SampleCalendar:
         return [e for e in self.released + self.upcoming if e.time.date() == day]
 
 
-def make_desk(llm, tmp_path, *, settings: Settings | None = None, feed=None, now: datetime = NOW, playbook: str = "rules"):
+def make_desk(llm, tmp_path, *, settings: Settings | None = None, feed=None, now: datetime = NOW, playbook: str = "rules",
+              venue=None, notifier=None):
     settings = settings or Settings()
     log = EventLog(tmp_path / "desk.db")
     cache = DataCache(log, now=lambda: now)
@@ -60,7 +63,7 @@ def make_desk(llm, tmp_path, *, settings: Settings | None = None, feed=None, now
     desk = Orchestrator(
         settings, llm, CachedFeed(feed, cache),
         CalendarService(SampleCalendar(now), cache, settings.data.currencies),
-        NewsService({}, cache), log, playbook=playbook, now=lambda: now,
+        NewsService({}, cache), log, playbook=playbook, now=lambda: now, venue=venue, notifier=notifier,
     )
     return desk, log, feed
 
@@ -113,3 +116,75 @@ def structure(side: str, mid: float, atr: float = 0.008, action: str = "enter_no
 
 def review(decision: str = "approve", mult: float = 1.0) -> dict:
     return {"decision": decision, "size_multiplier": mult, "reasons": ["Event risk in the next 24 hours."]}
+
+
+# ---------------------------------------------------------------- fake OANDA practice account and fake alerts
+
+
+class FakeOanda:
+    """An in-memory stand-in for the OANDA practice account. No network."""
+
+    def __init__(self, quotes, currency: str = "GBP"):
+        self.quotes, self.currency = quotes, currency
+        self.trades: dict[str, OandaTrade] = {}
+        self.orders: list[dict] = []
+        self.down = False            # every call raises, as if OANDA were unreachable
+        self.orders_down = False     # only order placement raises
+        self.reject: str | None = None
+        self._next = 100
+
+    def _check(self):
+        if self.down:
+            raise ConnectionError("OANDA unreachable")
+
+    def account_currency(self) -> str:
+        self._check()
+        return self.currency
+
+    def place_market_order(self, instrument, units, stop_loss, take_profit, client_id):
+        self._check()
+        self.orders.append({"instrument": instrument, "units": units, "stop_loss": stop_loss,
+                            "take_profit": take_profit, "client_id": client_id})
+        if self.orders_down:
+            raise ConnectionError("order endpoint timed out")
+        if self.reject:
+            raise OrderRejected(self.reject)
+        q = self.quotes[instrument]
+        return self.add(instrument, units, q.ask if units > 0 else q.bid, stop_loss, take_profit, client_id)
+
+    def add(self, instrument, units, price, stop_loss=None, take_profit=None, client_id=None) -> OandaTrade:
+        self._next += 1
+        trade = OandaTrade(id=str(self._next), instrument=instrument, state="OPEN", units=units, current_units=units,
+                           price=price, open_time=NOW, stop_loss=stop_loss, take_profit=take_profit, client_id=client_id)
+        self.trades[trade.id] = trade
+        return trade
+
+    def close(self, trade_id: str, price: float, realized_pl: float, reason: str = "stop_loss", when: datetime | None = None):
+        self.trades[trade_id] = self.trades[trade_id].model_copy(update={
+            "state": "CLOSED", "current_units": 0, "close_price": price, "realized_pl": realized_pl,
+            "close_reason": reason, "close_time": when or NOW})
+
+    def open_trades(self):
+        self._check()
+        return [t for t in self.trades.values() if t.is_open]
+
+    def closed_trades(self, count: int = 50):
+        self._check()
+        return [t for t in self.trades.values() if not t.is_open][-count:]
+
+    def get_trade(self, trade_id: str):
+        self._check()
+        if trade_id not in self.trades:
+            raise OandaError(f"OANDA 404: no trade {trade_id}")
+        return self.trades[trade_id]
+
+
+class FakeNotifier:
+    def __init__(self, works: bool = True):
+        self.sent: list[str] = []
+        self.works = works
+        self.last_error = None if works else "Telegram answered 401"
+
+    def send(self, text: str) -> bool:
+        self.sent.append(text)
+        return self.works

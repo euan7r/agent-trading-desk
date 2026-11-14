@@ -210,6 +210,7 @@ class Fill(BaseModel):
     price: float
     time: datetime = Field(default_factory=utcnow)
     realised_pnl: float = 0.0  # account currency, non-zero when the fill reduces a position
+    oanda_trade_id: str | None = None  # set when the fill came from the OANDA practice account
 
 
 class Position(TradeTags):
@@ -221,6 +222,7 @@ class Position(TradeTags):
     opened_at: datetime = Field(default_factory=utcnow)
     proposal_id: str | None = None
     initial_risk: float | None = None  # account currency lost if the stop is hit, fixed at the fill
+    oanda_trade_id: str | None = None  # the mirrored trade on OANDA practice; None = paper only
 
     @property
     def side(self) -> Side:
@@ -240,6 +242,7 @@ class ClosedTrade(TradeTags):
     proposal_id: str | None = None
     initial_risk: float | None = None  # account currency, this trade's share of the position's risk
     r_multiple: float | None = None    # pnl / initial_risk
+    oanda_trade_id: str | None = None
 
 
 class PortfolioSnapshot(BaseModel):

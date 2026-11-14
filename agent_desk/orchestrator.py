@@ -1,7 +1,10 @@
 """Runs one research → trade cycle.
 
-    quotes + exits → News & Data → Macro → Technical → gate → Devil's Advocate
-    → Structurer → risk engine → Risk Officer → paper broker
+    quotes + reconcile with OANDA + exits → News & Data → Macro → Technical → gate
+    → Devil's Advocate → Structurer → risk engine → Risk Officer → execution
+
+Execution books every fill in the desk's own book and, when mirroring is on, places
+the same order on the OANDA practice account first and books OANDA's fill.
 
 LLMs produce views; everything that sizes, limits or executes is code. One
 agent failing costs that pair its trade, never the cycle. A token budget caps
@@ -16,6 +19,7 @@ from datetime import datetime, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from agent_desk import alerts
 from agent_desk import features as feat
 from agent_desk.agents import (
     DevilsAdvocate,
@@ -35,10 +39,14 @@ from agent_desk.fx import conversion_pairs, currency_exposure, quote_to_account_
 from agent_desk.gate import consensus_gate
 from agent_desk.llm.base import LLMClient
 from agent_desk.llm.budget import BudgetedLLM, BudgetExceeded
+from agent_desk.oanda_trading import OrderRejected, TradeVenue
+from agent_desk.reconcile import reconcile
 from agent_desk.report import ERROR, NO_TRADE, NOT_EXECUTED, SKIPPED, TRADED, CycleReport, PairOutcome, estimate_cost_usd
 from agent_desk.risk import RiskEngine, size_for_risk
 from agent_desk.schemas import (
+    ClosedTrade,
     CritiqueVerdict,
+    Fill,
     GateOutcome,
     Order,
     Quote,
@@ -88,6 +96,8 @@ class Orchestrator:
         dry_run: bool = False,
         playbook: str = "",
         now: Callable[[], datetime] | None = None,
+        venue: TradeVenue | None = None,
+        notifier: alerts.Notifier | None = None,
     ):
         self.s = settings
         self.market = market
@@ -95,6 +105,10 @@ class Orchestrator:
         self.news = news
         self.log = log
         self.dry_run = dry_run
+        self.venue = None if dry_run else venue        # dry runs never touch OANDA
+        self.notifier = None if dry_run else notifier  # or anyone's phone
+        self._venue_ok = True
+        self._report: CycleReport | None = None
         self._now = now or (lambda: datetime.now(timezone.utc))
         self.llm = BudgetedLLM(llm, settings.budget.max_tokens_per_cycle)
         self.engine = RiskEngine(settings.risk, settings.account.currency)
@@ -123,6 +137,26 @@ class Orchestrator:
             payload = payload.model_dump(mode="json")
         self.log.log(type=type, payload=payload, desk="fx", agent=agent)
 
+    def alert(self, text: str) -> None:
+        """Send a Telegram alert if alerts are on. A failed alert is logged, never raised."""
+        if self.notifier is None:
+            return
+        if not self.notifier.send(text):
+            reason = getattr(self.notifier, "last_error", None) or "send failed"
+            self._event("flag", {"kind": "alert_failed", "detail": reason})
+
+    def _flag(self, kind: str, detail: str, instrument: str | None = None) -> None:
+        """Something a human should look at: logged as a `flag` event and shown in the report."""
+        self._event("flag", {"kind": kind, "instrument": instrument, "detail": detail})
+        if self._report is not None:
+            self._report.flags.append(f"{kind}" + (f" [{instrument}]" if instrument else "") + f": {detail}")
+
+    def _record_exit(self, trade: ClosedTrade, report: CycleReport) -> None:
+        self.log.record_closed_trade(trade)
+        self._event("exit", trade)
+        report.exits.append(trade)
+        self.alert(alerts.trade_closed(trade, self.s.account.currency))
+
     def _quotes_fresh(self, quotes: dict[str, Quote], pairs: list[str], now: datetime) -> bool:
         limit = self.s.execution.max_quote_age_minutes * 60
         return all(p in quotes and (now - quotes[p].time).total_seconds() <= limit for p in pairs)
@@ -144,7 +178,9 @@ class Orchestrator:
         report = CycleReport(
             run_id=run_id, started_at=now, mode="dry-run" if self.dry_run else "live",
             token_budget=s.budget.max_tokens_per_cycle, account_ccy=s.account.currency,
+            mirror=self.venue is not None,
         )
+        self._report = report
         self._event("cycle_start", {"pairs": pairs, "mode": report.mode})
 
         # 1. quotes, exits, equity ------------------------------------------------
@@ -158,6 +194,16 @@ class Orchestrator:
         if missing:
             raise RuntimeError(f"No quote for open position(s) {missing}; cannot mark the book.")
 
+        # OANDA is the source of truth: book whatever it closed before anything else is decided.
+        self._venue_ok = True
+        if self.venue is not None:
+            outcome = reconcile(broker, self.venue, s.account.currency, s.execution.reconcile_closed_count)
+            self._venue_ok = outcome.ok
+            for f in outcome.flags:
+                self._flag(f.kind, f.detail, f.instrument)
+            for trade in outcome.closed:
+                self._record_exit(trade, report)
+
         trading_day = now.astimezone(ZoneInfo(s.schedule.timezone)).date().isoformat()
         if last_day != trading_day:
             broker.roll_day(quotes)
@@ -165,15 +211,19 @@ class Orchestrator:
         report.market_open = self.dry_run or self._quotes_fresh(quotes, pairs, now)
         if report.market_open:
             done = len(broker.closed_trades)
-            broker.check_exits(quotes)
+            broker.check_exits(quotes)  # paper only positions; mirrored ones are closed by OANDA
             for trade in broker.closed_trades[done:]:
-                self.log.record_closed_trade(trade)
-                self._event("exit", trade)
-                report.exits.append(trade)
+                self._record_exit(trade, report)
 
         report.equity_start = broker.snapshot(quotes)
         self.log.record_snapshot(report.equity_start)
         self._save(broker, trading_day)
+        if self.engine.kill_switch_hit(report.equity_start):
+            limit = self.engine.daily_loss_limit(report.equity_start)
+            report.notes.append(f"Kill switch: day P&L {report.equity_start.daily_pnl:+,.2f} has reached the daily "
+                                f"loss limit of -{limit:,.2f}. The risk engine rejects every new trade today.")
+            self._event("kill_switch", {"daily_pnl": report.equity_start.daily_pnl, "limit": limit})
+            self.alert(alerts.kill_switch(report.equity_start.daily_pnl, limit, s.account.currency))
 
         # 2. calendar and news ---------------------------------------------------
         released, upcoming, cal_errors = self.calendar.window(
@@ -224,6 +274,7 @@ class Orchestrator:
             stage = "news_data" if report.brief is None else "macro"
             report.notes.append(f"Research failed at {stage}: {type(exc).__name__}: {exc}. No trades this cycle.")
             self._event("agent_error", {"stage": stage, "error": f"{type(exc).__name__}: {exc}"})
+            self.alert(alerts.cycle_error(stage, f"{type(exc).__name__}: {exc}. No trades this cycle."))
             for pair in live:
                 outcomes[pair].stop(SKIPPED, stage, "cycle wide research failed")
 
@@ -244,6 +295,7 @@ class Orchestrator:
                 except Exception as exc:  # one pair failing never takes the cycle down
                     out.stop(ERROR, out.stage, f"{type(exc).__name__}: {exc}")
                     self._event("agent_error", {"instrument": pair, "stage": out.stage, "error": out.detail})
+                    self.alert(alerts.cycle_error(f"{pair} {out.stage}", out.detail))
                 self._event("pair_outcome", out)
                 if out.technical is not None:  # every view is kept, traded or not, for setup attribution
                     self.log.record_technical_view(
@@ -260,6 +312,7 @@ class Orchestrator:
         report.cost_usd = estimate_cost_usd(report.usage, s.budget.prices)
         report.cost_account = self._usd_to_account(report.cost_usd, quotes)
         self._event("cycle_report", report)
+        self.alert(alerts.cycle_summary(report))
         return report
 
     # ------------------------------------------------------------ one pair
@@ -325,6 +378,7 @@ class Orchestrator:
                 "technical_view": out.technical.model_dump(mode="json"),
                 "macro_thesis": out.macro.thesis, "counter_arguments": out.critique.counter_arguments,
                 "daily_atr": atr_d, "min_reward_to_risk": s.risk.min_reward_to_risk,
+                "max_stop_daily_atr": s.risk.max_stop_atr,
             }).output
             if decision.action is StructureAction.WAIT:
                 out.stop(NO_TRADE, "structure", "waiting for entry: " + decision.rationale)
@@ -358,7 +412,7 @@ class Orchestrator:
         self._event("trade_proposal", proposal)
 
         out.stage = "risk_engine"
-        verdict = self.engine.evaluate(proposal, snap, quotes)
+        verdict = self.engine.evaluate(proposal, snap, quotes, daily_atr=atr_d)
         out.engine_verdict = verdict.summary()
         self._event("risk_verdict", verdict)
         if not verdict.approved:
@@ -398,12 +452,43 @@ class Orchestrator:
             return
         order = Order(proposal_id=proposal.id, instrument=pair, side=side, units=final_units,
                       stop_loss=proposal.stop_loss, take_profit=proposal.take_profit, **proposal.tags())
-        out.fill = broker.execute(order, quotes)
-        self._event("order", order)
+        self._event("order", order)  # logged before it is sent, so an order is never on OANDA but not in the log
+        out.fill = self._execute(order, quotes, broker)
+        if out.fill is None:
+            out.stop(NOT_EXECUTED, "execution", "OANDA practice refused the order, so nothing was booked")
+            return
         self._event("fill", out.fill)
         self._save(broker, trading_day)
+        venue = f"OANDA trade {out.fill.oanda_trade_id}" if out.fill.oanda_trade_id else "paper"
         out.stop(TRADED, "execution",
-                 f"{side.value} {final_units:,} units, {out.gate.outcome.value}, setup {out.setup.value}")
+                 f"{side.value} {out.fill.units:,} units, {out.gate.outcome.value}, setup {out.setup.value}, {venue}")
+        self.alert(alerts.trade_opened(out))
+
+    def _execute(self, order: Order, quotes: dict[str, Quote], broker: PaperBroker) -> Fill | None:
+        """Book the order. With mirroring on, OANDA practice fills it first and the book takes OANDA's fill.
+
+        OANDA unavailable → paper fill, flagged. OANDA refuses the order → nothing is booked (None).
+        """
+        inst = order.instrument
+        if self.venue is None:
+            return broker.execute(order, quotes)
+        if not self._venue_ok:
+            self._flag("mirror_fallback", "the OANDA account could not be reconciled this cycle; filled on paper only", inst)
+            return broker.execute(order, quotes)
+        try:
+            trade = self.venue.place_market_order(
+                inst, order.side.sign * order.units, order.stop_loss, order.take_profit, order.proposal_id
+            )
+        except OrderRejected as exc:
+            self._flag("oanda_rejected", f"OANDA practice refused the order: {exc}", inst)
+            return None
+        except Exception as exc:
+            self._flag("mirror_fallback", f"OANDA unavailable ({type(exc).__name__}); filled on paper only", inst)
+            return broker.execute(order, quotes)
+        if abs(trade.units) != order.units:
+            self._flag("units_mismatch", f"ordered {order.units:,} units, OANDA filled {abs(trade.units):,}", inst)
+            order = order.model_copy(update={"units": abs(trade.units)})
+        return broker.execute(order, quotes, price=trade.price, oanda_trade_id=trade.id)
 
     # ------------------------------------------------------------ misc
 
