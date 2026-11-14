@@ -26,6 +26,55 @@ min_conviction = 0.55                # ideas below this never reach the book
 
 [execution]
 slippage_pips = 0.2                  # added on top of the bid/ask spread in paper fills
+max_quote_age_minutes = 15           # quotes older than this mean the market is closed: nothing is executed
 
 [storage]
 db_path = "data/desk.db"
+dry_run_db_path = "data/dry_run.db"  # dry runs log here and never touch the real book
+
+[schedule]
+run_time = "08:00"                   # New York open; switch to "09:30" for the equity open
+timezone = "America/New_York"        # 08:00 here is 13:00 UK in winter
+
+[budget]
+max_tokens_per_cycle = 120000        # input + output across all agents; no new LLM calls past this
+
+[budget.prices]                      # USD per million tokens [input, output], matched on model name.
+haiku = [1.0, 5.0]                   # Estimates for the cost line in the report: check them against
+sonnet = [3.0, 15.0]                 # the current Anthropic price list.
+opus = [5.0, 25.0]
+
+[gate]
+agree_multiplier = 1.0               # macro and technical agree
+macro_only_multiplier = 0.5          # macro has a view, technical is neutral
+
+[structure]
+atr_period = 14
+atr_stop_multiple = 1.5              # macro only trades: stop = 1.5 x daily ATR
+atr_reward_multiple = 2.0            # macro only trades: target = 2 x the stop distance
+reduce_multiplier = 0.5              # size cut when the Devil's Advocate says "reduce"
+min_conviction_scale = 0.5           # size at the minimum allowed conviction, rising to 1.0 at full conviction
+lot_step = 1000
+
+[agents]                             # model tier per agent: fast, default or deep
+news_data = "default"
+macro = "default"
+technical = "default"
+devils_advocate = "default"
+structurer = "fast"
+risk_officer = "default"
+
+[data]
+currencies = ["USD", "EUR", "GBP", "JPY"]
+calendar_back_days = 7
+calendar_forward_days = 7
+max_calendar_events = 60
+news_lookback_hours = 48
+max_news_items = 40
+
+[data.news_feeds]
+"Federal Reserve" = "https://www.federalreserve.gov/feeds/press_all.xml"
+"ECB" = "https://www.ecb.europa.eu/rss/press.html"
+"Bank of England" = "https://www.bankofengland.co.uk/rss/news"
+"Bank of Japan" = "https://www.boj.or.jp/en/rss/whatsnew.xml"
+"FXStreet" = "https://www.fxstreet.com/rss/news"

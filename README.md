@@ -2,26 +2,76 @@
 
 A multi-agent trading firm modelled on a sales and trading desk. Research, structuring, risk and execution agents produce, challenge and size FX trade ideas, which are paper traded against live OANDA prices and tracked against benchmarks.
 
-> Status: session 1, core engine. Agents and the dashboard come next.
+> Status: session 2, first FX desk. One full research → trade cycle runs end to end on paper. The dashboard and the daily scheduler come next.
 
-## How it fits together
+## One cycle
 
 ```
- Research agents ──TradeIdea──▶ Structuring agent ──TradeProposal──▶ Risk engine (hard limits in code)
-                                                                         │ RiskVerdict
-                                                                         ▼
- Dashboard ◀── SQLite event log ◀──── Fill / ClosedTrade ◀──── Paper broker (live OANDA quotes)
+python -m agent_desk.run --once --dry-run     # offline: scripted LLM, cached or sample data, no spend
+python -m agent_desk.run --once               # real: OANDA practice quotes, live calendar and news, real LLM calls
+python -m agent_desk.run --once --pairs EUR_USD,GBP_USD
 ```
+
+Each cycle prints a report (data read, views, gate decisions, risk verdicts, trades, cost) and logs everything to SQLite.
+
+```
+ quotes ─▶ check stops/targets ─▶ News & Data Analyst ─▶ Macro Analyst ──┐
+           (calendar: actual vs consensus vs previous, headlines)        ├─▶ consensus gate (code)
+                         code computed features ─▶ Technical Agent ──────┘        │
+                                                                                  ▼
+ paper broker ◀─ Risk Officer ◀─ risk engine (code) ◀─ sizing (code) ◀─ Structurer ◀─ Devil's Advocate
+```
+
+**Consensus gate**
+
+| Macro | Technical | Result |
+|---|---|---|
+| view | same view | trade, full size |
+| view | neutral | trade, half size, stop and target from ATR rules |
+| neutral | view | no trade, logged |
+| view | opposite view | no trade, logged as a conflict |
+
+**Agents**
+
+| Agent | Model tier | Reads | Writes |
+|---|---|---|---|
+| News & Data Analyst | default | Calendar (last and next 7 days), headlines | `DataBrief`: per release read, per currency impulse, rate expectations nuance |
+| Macro Analyst | default | `DataBrief`, daily and 4 hour price context | `MacroView` per pair, in one call |
+| Technical / Discretionary | default | Code computed features + `config/playbook.md` | `TechnicalView`: bias, setup, entry zone, stop, target |
+| Devil's Advocate | default | The idea and both views | `Critique`: conviction penalty (0 to 0.3), proceed / reduce / kill |
+| Structurer | fast | Views, critique, live quote, ATR | `StructureDecision`: enter now or wait, stop, target |
+| Risk Officer | default | Proposal, engine verdict, book, currency exposure, events in 24h | `RiskReview`: approve / reduce / reject |
+
+The Technical agent only trades setups written in `config/playbook.md`. While that file is still the template it answers neutral, so the desk can only take half size macro trades.
+
+**Data sources** (both free, no key)
+- Economic calendar: Nasdaq's public economic calendar endpoint, which carries actual, consensus and previous. It is unofficial, so it sits behind a `CalendarProvider` interface in `agent_desk/data/calendar.py`.
+- News: RSS from the Federal Reserve, ECB, Bank of England and Bank of Japan, plus FXStreet. Feeds are listed in `config/settings.toml`.
+
+Check both from your machine (free, no LLM calls): `python scripts/check_data_feeds.py`
+
+**Safety rails**
+- Quotes older than `max_quote_age_minutes` mean the market is closed: research runs, nothing is executed.
+- A per cycle token budget stops new LLM calls once spent. Each report ends with tokens and estimated cost.
+- One agent failing skips that pair. The cycle always completes and the book is saved after every fill.
+- A pair with an open position is left to its stop and target; no new idea is run on it.
+
+## Modules
 
 | Module | Role |
 |---|---|
-| `agent_desk/schemas.py` | Typed messages every agent speaks: `TradeIdea`, `TradeProposal`, `RiskVerdict`, `Order`, `Fill`, `Position` |
-| `agent_desk/llm/` | Provider-neutral `LLMClient`; Anthropic implementation; `FakeLLM` for free offline tests |
-| `agent_desk/agents/base.py` | Agent loop: role prompt, tool calls, validated output via `submit_result`, self-repair on invalid output |
+| `agent_desk/schemas.py` | Typed messages every agent speaks |
+| `agent_desk/llm/` | Provider-neutral `LLMClient`; Anthropic implementation; `FakeLLM` and `DemoLLM` for free offline runs; token budget |
+| `agent_desk/agents/` | Agent loop (`base.py`) and one file per agent |
+| `agent_desk/features.py` | Deterministic technical features: swing structure, key levels, ATR, EMAs, sessions |
+| `agent_desk/data/` | Calendar, news and market data, all through a SQLite cache |
+| `agent_desk/gate.py` | The agreement rule and size multiplier |
+| `agent_desk/orchestrator.py` | Runs the cycle: budget guard, error isolation, sizing |
 | `agent_desk/risk.py` | Eleven hard checks: daily loss kill switch, risk per trade, leverage, position count, payoff, stale levels |
 | `agent_desk/broker.py` | Netting paper broker: bid/ask fills, slippage, stops and targets, P&L in account currency |
-| `agent_desk/market.py` | OANDA v20 client and the market data tools agents can call |
-| `agent_desk/storage.py` | SQLite event log of every decision, LLM call, fill and equity snapshot |
+| `agent_desk/state.py` | Persists the book so restarts lose nothing |
+| `agent_desk/storage.py` | SQLite event log, data cache, raw inputs per cycle |
+| `agent_desk/run.py`, `agent_desk/report.py` | CLI and the cycle report |
 
 ## Design principles
 
@@ -52,5 +102,11 @@ A multi-agent trading firm modelled on a sales and trading desk. Research, struc
    ```
    python -m pytest
    ```
+7. Check the data feeds, then run a cycle offline before a real one:
+   ```
+   python scripts/check_data_feeds.py
+   python -m agent_desk.run --once --dry-run
+   python -m agent_desk.run --once
+   ```
 
-Tunable limits (risk per trade, leverage, daily loss limit, models) are in `config/settings.toml`.
+Tunable numbers (risk limits, gate multipliers, ATR rules, schedule, token budget, model per agent, feeds) are in `config/settings.toml`.

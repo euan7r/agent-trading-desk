@@ -57,6 +57,30 @@ CREATE TABLE IF NOT EXISTS closed_trades (
     closed_at    TEXT NOT NULL,
     proposal_id  TEXT
 );
+
+-- Desk state that must survive a restart (broker book). One JSON blob per key.
+CREATE TABLE IF NOT EXISTS state (
+    key      TEXT PRIMARY KEY,
+    ts       TEXT NOT NULL,
+    payload  TEXT NOT NULL
+);
+
+-- Latest copy of everything fetched from the network, so dry runs work offline.
+CREATE TABLE IF NOT EXISTS data_cache (
+    key         TEXT PRIMARY KEY,
+    fetched_at  TEXT NOT NULL,
+    payload     TEXT NOT NULL
+);
+
+-- Exactly what each cycle's agents were shown, so any analysis can be replayed.
+CREATE TABLE IF NOT EXISTS raw_data (
+    id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts       TEXT NOT NULL,
+    run_id   TEXT,
+    kind     TEXT NOT NULL,
+    payload  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_raw_run ON raw_data(run_id, kind);
 """
 
 
@@ -116,7 +140,63 @@ class EventLog:
             ),
         )
 
+    def set_state(self, key: str, payload: Any) -> None:
+        self._exec(
+            "INSERT OR REPLACE INTO state (key, ts, payload) VALUES (?, ?, ?)",
+            (key, _now(), json.dumps(payload, default=str)),
+        )
+
+    def cache_put(self, key: str, payload: Any, fetched_at: datetime | None = None) -> None:
+        self._exec(
+            "INSERT OR REPLACE INTO data_cache (key, fetched_at, payload) VALUES (?, ?, ?)",
+            (key, fetched_at.isoformat() if fetched_at else _now(), json.dumps(payload, default=str)),
+        )
+
+    def store_raw(self, kind: str, items: Any) -> None:
+        self._exec(
+            "INSERT INTO raw_data (ts, run_id, kind, payload) VALUES (?, ?, ?, ?)",
+            (_now(), self.run_id, kind, json.dumps(items, default=str)),
+        )
+
     # ------------------------------------------------------------ reads
+
+    def get_state(self, key: str) -> Any | None:
+        with self._lock:
+            row = self._conn.execute("SELECT payload FROM state WHERE key = ?", (key,)).fetchone()
+        return json.loads(row["payload"]) if row else None
+
+    def cache_get(self, key: str) -> tuple[Any, datetime] | None:
+        """Cached payload and when it was fetched, or None."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT payload, fetched_at FROM data_cache WHERE key = ?", (key,)
+            ).fetchone()
+        if row is None:
+            return None
+        return json.loads(row["payload"]), datetime.fromisoformat(row["fetched_at"])
+
+    def raw_data(self, run_id: str, kind: str) -> Any | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT payload FROM raw_data WHERE run_id = ? AND kind = ? ORDER BY id DESC LIMIT 1",
+                (run_id, kind),
+            ).fetchone()
+        return json.loads(row["payload"]) if row else None
+
+    def usage_for_run(self, since_id: int) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT agent, model, COUNT(*) AS calls, SUM(input_tokens) AS input_tokens,"
+                " SUM(output_tokens) AS output_tokens FROM llm_usage WHERE id > ? GROUP BY agent, model"
+                " ORDER BY MIN(id)",
+                (since_id,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def last_usage_id(self) -> int:
+        with self._lock:
+            row = self._conn.execute("SELECT COALESCE(MAX(id), 0) AS m FROM llm_usage").fetchone()
+        return int(row["m"])
 
     def recent_events(self, limit: int = 50, type: str | None = None) -> list[dict[str, Any]]:
         sql = "SELECT * FROM events"

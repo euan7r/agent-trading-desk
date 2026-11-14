@@ -218,3 +218,200 @@ class PortfolioSnapshot(BaseModel):
     @property
     def daily_pnl(self) -> float:
         return self.equity - self.day_start_equity
+
+
+# ---------------------------------------------------------------- raw inputs (session 2)
+
+
+class CalendarEvent(BaseModel):
+    """One scheduled economic release. Values stay as published strings ("0.3%", "178K")."""
+
+    time: datetime
+    time_known: bool = True
+    currency: str
+    country: str
+    event: str
+    actual: str | None = None
+    consensus: str | None = None
+    previous: str | None = None
+    high_impact: bool = False
+
+    @property
+    def released(self) -> bool:
+        return self.actual is not None
+
+
+class NewsItem(BaseModel):
+    source: str
+    title: str
+    summary: str = ""
+    url: str = ""
+    published: datetime | None = None
+
+
+# ---------------------------------------------------------------- research views (session 2)
+
+
+class Bias(StrEnum):
+    LONG = "long"
+    SHORT = "short"
+    NEUTRAL = "neutral"
+
+    @property
+    def side(self) -> Side | None:
+        return {Bias.LONG: Side.LONG, Bias.SHORT: Side.SHORT}.get(self)
+
+
+class Impulse(StrEnum):
+    BULLISH = "bullish"
+    BEARISH = "bearish"
+    NEUTRAL = "neutral"
+
+
+class ReleaseKind(StrEnum):
+    SURPRISE = "surprise"          # clear miss or beat against consensus
+    SHOCK = "shock"                # large, regime relevant, unscheduled or far outside the range
+    CONTINUATION = "continuation"  # in line, confirms the existing trend
+    NOISE = "noise"                # no information for FX
+
+
+class ReleaseRead(BaseModel):
+    event: str
+    currency: str
+    kind: ReleaseKind
+    impulse: Impulse = Field(description="Effect on that currency")
+    note: str = Field(description="One sentence: what it means and why")
+
+
+class CurrencyImpulse(BaseModel):
+    currency: str
+    impulse: Impulse
+    strength: float = Field(ge=0, le=1)
+    rate_expectations: str = Field(
+        description="Central bank pricing nuance, e.g. 'hike priced, but guidance dovish'"
+    )
+    summary: str
+
+
+class DataBrief(BaseModel):
+    """News & Data Analyst output: what the data and headlines mean for each currency."""
+
+    releases: list[ReleaseRead] = Field(default_factory=list, max_length=20)
+    impulses: list[CurrencyImpulse] = Field(min_length=1)
+    upcoming_risk_events: list[str] = Field(default_factory=list)
+    summary: str = Field(min_length=20)
+
+
+class MacroView(BaseModel):
+    instrument: str
+    bias: Bias
+    conviction: float = Field(ge=0, le=1)
+    thesis: str = Field(min_length=20)
+    catalysts: list[str] = Field(default_factory=list)
+    invalidation: str = Field(min_length=5)
+
+
+class MacroReport(BaseModel):
+    """One macro call covers every pair."""
+
+    views: list[MacroView] = Field(min_length=1)
+
+    def for_pair(self, instrument: str) -> MacroView | None:
+        return next((v for v in self.views if v.instrument.upper().replace("/", "_") == instrument), None)
+
+
+class TechnicalView(BaseModel):
+    instrument: str
+    bias: Bias
+    setup: str = Field(description="Playbook setup name, or 'none'")
+    conviction: float = Field(ge=0, le=1)
+    entry_low: float | None = Field(None, gt=0, description="Bottom of the entry zone")
+    entry_high: float | None = Field(None, gt=0, description="Top of the entry zone")
+    stop: float | None = Field(None, gt=0)
+    target: float | None = Field(None, gt=0)
+    valid_until: str = Field("next cycle", description="When the setup expires")
+    reasoning: str = Field(min_length=10)
+
+    @model_validator(mode="after")
+    def _levels_when_directional(self) -> TechnicalView:
+        if self.bias is Bias.NEUTRAL:
+            return self
+        if None in (self.entry_low, self.entry_high, self.stop, self.target):
+            raise ValueError("a long or short view needs entry_low, entry_high, stop and target")
+        if self.entry_low > self.entry_high:
+            raise ValueError("entry_low must be <= entry_high")
+        if self.bias is Bias.LONG and not (self.stop < self.entry_low and self.target > self.entry_high):
+            raise ValueError("long needs stop below the entry zone and target above it")
+        if self.bias is Bias.SHORT and not (self.stop > self.entry_high and self.target < self.entry_low):
+            raise ValueError("short needs stop above the entry zone and target below it")
+        return self
+
+
+# ---------------------------------------------------------------- consensus gate
+
+
+class GateOutcome(StrEnum):
+    AGREE = "agree"                    # full size
+    MACRO_ONLY = "macro_only"          # half size
+    TECHNICAL_ONLY = "technical_only"  # no trade
+    CONFLICT = "conflict"              # no trade
+    NO_VIEW = "no_view"                # both neutral
+
+
+class GateDecision(BaseModel):
+    instrument: str
+    outcome: GateOutcome
+    direction: Side | None = None
+    size_multiplier: float = Field(ge=0, le=1)
+    reason: str
+
+    @property
+    def trade(self) -> bool:
+        return self.direction is not None and self.size_multiplier > 0
+
+
+# ---------------------------------------------------------------- challenge, structure, risk review
+
+
+class CritiqueVerdict(StrEnum):
+    PROCEED = "proceed"
+    REDUCE = "reduce"
+    KILL = "kill"
+
+
+class Critique(BaseModel):
+    counter_arguments: list[str] = Field(min_length=1)
+    conviction_penalty: float = Field(ge=0, le=0.3, description="Subtracted from conviction; never negative")
+    verdict: CritiqueVerdict
+
+
+class StructureAction(StrEnum):
+    ENTER_NOW = "enter_now"
+    WAIT = "wait"
+
+
+class StructureDecision(BaseModel):
+    action: StructureAction = Field(description="'wait' if price is not at a sensible entry right now")
+    entry: float = Field(gt=0)
+    stop: float = Field(gt=0)
+    target: float = Field(gt=0)
+    rationale: str = Field(min_length=10)
+
+
+class ReviewDecision(StrEnum):
+    APPROVE = "approve"
+    REDUCE = "reduce"
+    REJECT = "reject"
+
+
+class RiskReview(BaseModel):
+    decision: ReviewDecision
+    size_multiplier: float = Field(ge=0, le=1, description="1 = full size, 0 = nothing")
+    reasons: list[str] = Field(min_length=1)
+
+    @property
+    def effective_multiplier(self) -> float:
+        """Code reading of the review: it can only ever make the trade smaller."""
+        if self.decision is ReviewDecision.REJECT:
+            return 0.0
+        return min(self.size_multiplier, 1.0)  # an "approve" with a cut attached is still a cut

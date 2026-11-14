@@ -49,3 +49,21 @@ def conversion_pairs(instruments: list[str], account_ccy: str) -> list[str]:
         if quote_ccy != account_ccy.upper():
             needed.append(f"{account_ccy.upper()}_{quote_ccy}")
     return sorted(set(needed) - set(instruments))
+
+
+def currency_exposure(
+    positions: list[tuple[str, int]], quotes: Mapping[str, Quote], account_ccy: str
+) -> dict[str, float]:
+    """Net exposure per currency in account currency, from (instrument, signed units) pairs.
+
+    Long 100k EUR_USD is +EUR and -USD of equal value. Summing across the book
+    shows stacked bets that position counts hide: long EUR_USD plus short
+    USD_JPY is short USD twice.
+    """
+    out: dict[str, float] = {}
+    for instrument, units in positions:
+        base, quote_ccy = split(instrument)
+        value = units * quotes[instrument].mid * quote_to_account_rate(instrument, quotes, account_ccy)
+        out[base] = out.get(base, 0.0) + value
+        out[quote_ccy] = out.get(quote_ccy, 0.0) - value
+    return {k: round(v, 2) for k, v in out.items()}

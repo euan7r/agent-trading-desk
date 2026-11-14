@@ -30,6 +30,12 @@ class LLMSettings(BaseModel):
     max_tokens: int = 2048
     max_agent_steps: int = 8
 
+    def model_for(self, tier: str) -> str:
+        try:
+            return {"fast": self.fast_model, "default": self.default_model, "deep": self.deep_model}[tier]
+        except KeyError:
+            raise ValueError(f"model tier must be fast, default or deep, not '{tier}'") from None
+
 
 class RiskSettings(BaseModel):
     max_risk_per_trade_pct: float = 0.5
@@ -43,10 +49,68 @@ class RiskSettings(BaseModel):
 
 class ExecutionSettings(BaseModel):
     slippage_pips: float = 0.2
+    max_quote_age_minutes: float = 15.0     # older than this = market closed, nothing is executed
 
 
 class StorageSettings(BaseModel):
     db_path: str = "data/desk.db"
+    dry_run_db_path: str = "data/dry_run.db"
+
+
+class ScheduleSettings(BaseModel):
+    run_time: str = "08:00"                 # local time in `timezone`
+    timezone: str = "America/New_York"
+
+
+class BudgetSettings(BaseModel):
+    max_tokens_per_cycle: int = 120_000     # input + output; no new LLM calls past this
+    # USD per million tokens (input, output), matched by substring of the model name
+    prices: dict[str, tuple[float, float]] = Field(
+        default_factory=lambda: {"haiku": (1.0, 5.0), "sonnet": (3.0, 15.0), "opus": (5.0, 25.0)}
+    )
+
+
+class GateSettings(BaseModel):
+    agree_multiplier: float = 1.0
+    macro_only_multiplier: float = 0.5
+
+
+class StructureSettings(BaseModel):
+    atr_period: int = 14
+    atr_stop_multiple: float = 1.5          # macro only trades: stop = this x daily ATR
+    atr_reward_multiple: float = 2.0        # macro only trades: target = this x stop distance
+    reduce_multiplier: float = 0.5          # Devil's Advocate verdict "reduce"
+    min_conviction_scale: float = 0.5       # size at the minimum allowed conviction
+    lot_step: int = 1000
+
+
+class DataSettings(BaseModel):
+    currencies: list[str] = Field(default_factory=lambda: ["USD", "EUR", "GBP", "JPY"])
+    calendar_back_days: int = 7
+    calendar_forward_days: int = 7
+    max_calendar_events: int = 60
+    news_lookback_hours: int = 48
+    max_news_items: int = 40
+    news_feeds: dict[str, str] = Field(
+        default_factory=lambda: {
+            "Federal Reserve": "https://www.federalreserve.gov/feeds/press_all.xml",
+            "ECB": "https://www.ecb.europa.eu/rss/press.html",
+            "Bank of England": "https://www.bankofengland.co.uk/rss/news",
+            "Bank of Japan": "https://www.boj.or.jp/en/rss/whatsnew.xml",
+            "FXStreet": "https://www.fxstreet.com/rss/news",
+        }
+    )
+
+
+class AgentTiers(BaseModel):
+    """Which model tier each agent runs on: fast, default or deep."""
+
+    news_data: str = "default"
+    macro: str = "default"
+    technical: str = "default"
+    devils_advocate: str = "default"
+    structurer: str = "fast"
+    risk_officer: str = "default"
 
 
 class Secrets(BaseModel):
@@ -63,12 +127,26 @@ class Settings(BaseModel):
     risk: RiskSettings = Field(default_factory=RiskSettings)
     execution: ExecutionSettings = Field(default_factory=ExecutionSettings)
     storage: StorageSettings = Field(default_factory=StorageSettings)
+    schedule: ScheduleSettings = Field(default_factory=ScheduleSettings)
+    budget: BudgetSettings = Field(default_factory=BudgetSettings)
+    gate: GateSettings = Field(default_factory=GateSettings)
+    structure: StructureSettings = Field(default_factory=StructureSettings)
+    data: DataSettings = Field(default_factory=DataSettings)
+    agents: AgentTiers = Field(default_factory=AgentTiers)
     secrets: Secrets = Field(default_factory=Secrets, repr=False)
 
     @property
     def db_file(self) -> Path:
-        path = Path(self.storage.db_path)
-        return path if path.is_absolute() else PROJECT_ROOT / path
+        return _resolve(self.storage.db_path)
+
+    @property
+    def dry_run_db_file(self) -> Path:
+        return _resolve(self.storage.dry_run_db_path)
+
+
+def _resolve(raw: str) -> Path:
+    path = Path(raw)
+    return path if path.is_absolute() else PROJECT_ROOT / path
 
 
 def load_settings(path: Path | str = DEFAULT_SETTINGS, env_file: Path | str | None = None) -> Settings:
