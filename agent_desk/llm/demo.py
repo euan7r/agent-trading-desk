@@ -74,7 +74,7 @@ def _technical(ctx: dict[str, Any]) -> dict[str, Any]:
     mid = quote["mid"]
     lo, hi = sorted((mid - 0.15 * atr, mid + 0.15 * atr))
     return {
-        "bias": bias, "setup": f"{TAG} scripted setup", "conviction": 0.66,
+        "bias": bias, "setup": "trend_continuation", "conviction": 0.66,
         "entry_low": lo, "entry_high": hi,
         "stop": mid - sign * 1.2 * atr, "target": mid + sign * 2.6 * atr,
         "valid_until": "next cycle", "reasoning": f"{TAG} Scripted {bias} view with levels 1.2 and 2.6 ATR from price.",

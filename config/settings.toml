@@ -56,7 +56,15 @@ reduce_multiplier = 0.5              # size cut when the Devil's Advocate says "
 min_conviction_scale = 0.5           # size at the minimum allowed conviction, rising to 1.0 at full conviction
 lot_step = 1000
 
-[agents]                             # model tier per agent: fast, default or deep
+[features]                           # flags computed in code for the Technical agent; distances in ATRs
+pin_bar_wick_ratio = 0.6667          # playbook: wick at least 2/3 of the candle's range
+pin_bar_lookback = 3                 # report pin bars among this many latest candles
+ema_slope_bars = 5                   # EMA slope is measured over this many bars
+ema_flat_atr = 0.25                  # an EMA that moved less than this over the window is "flat"
+ema_tangled_atr = 0.5                # EMA 20/50 closer than this, or crossed in the window, are "tangled"
+overlap_bars = 5                     # candles averaged for the overlap (chop) ratio
+
+[agents]                           # model tier per agent: fast, default or deep
 news_data = "default"
 macro = "default"
 technical = "default"

@@ -84,6 +84,17 @@ class StructureSettings(BaseModel):
     lot_step: int = 1000
 
 
+class FeatureSettings(BaseModel):
+    """Thresholds for the code computed flags the Technical agent reads. Distances are in ATRs."""
+
+    pin_bar_wick_ratio: float = 2 / 3       # playbook: wick at least 2/3 of the candle's range
+    pin_bar_lookback: int = 3               # report pin bars among this many latest candles
+    ema_slope_bars: int = 5                 # EMA slope is measured over this many bars
+    ema_flat_atr: float = 0.25              # an EMA that moved less than this over the window is flat
+    ema_tangled_atr: float = 0.5            # EMA 20/50 closer than this, or crossed in the window, are tangled
+    overlap_bars: int = 5                   # candles averaged for the overlap (chop) ratio
+
+
 class DataSettings(BaseModel):
     currencies: list[str] = Field(default_factory=lambda: ["USD", "EUR", "GBP", "JPY"])
     calendar_back_days: int = 7
@@ -131,6 +142,7 @@ class Settings(BaseModel):
     budget: BudgetSettings = Field(default_factory=BudgetSettings)
     gate: GateSettings = Field(default_factory=GateSettings)
     structure: StructureSettings = Field(default_factory=StructureSettings)
+    features: FeatureSettings = Field(default_factory=FeatureSettings)
     data: DataSettings = Field(default_factory=DataSettings)
     agents: AgentTiers = Field(default_factory=AgentTiers)
     secrets: Secrets = Field(default_factory=Secrets, repr=False)

@@ -10,6 +10,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timezone
 from enum import StrEnum
+from typing import Any
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -35,6 +36,37 @@ class Horizon(StrEnum):
     INTRADAY = "intraday"
     DAYS = "days"
     WEEKS = "weeks"
+
+
+class Setup(StrEnum):
+    """Which playbook strategy a view or trade belongs to. Performance is measured per setup."""
+
+    PIN_BAR_REJECTION = "pin_bar_rejection"
+    FAKEOUT = "fakeout"
+    TREND_CONTINUATION = "trend_continuation"
+    MACRO_ONLY = "macro_only"  # set by the desk for trades the gate let through on macro alone
+    NONE = "none"
+
+
+class GateOutcome(StrEnum):
+    AGREE = "agree"                    # full size
+    MACRO_ONLY = "macro_only"          # half size
+    TECHNICAL_ONLY = "technical_only"  # no trade
+    CONFLICT = "conflict"              # no trade
+    NO_VIEW = "no_view"                # both neutral
+
+
+class TradeTags(BaseModel):
+    """Attribution that rides unchanged from proposal to order to position to closed trade."""
+
+    setup: Setup = Setup.NONE
+    gate_path: GateOutcome | None = None      # agree (both desks) or macro_only
+    conviction: float | None = Field(None, ge=0, le=1, description="Final conviction, after the challenge")
+    advocate_reduced: bool = False            # the Devil's Advocate cut the size
+    officer_reduced: bool = False             # the Risk Officer cut the size
+
+    def tags(self) -> dict[str, Any]:
+        return {name: getattr(self, name) for name in TradeTags.model_fields}
 
 
 # ---------------------------------------------------------------- market data
@@ -99,7 +131,7 @@ class TradeIdea(BaseModel):
         return v
 
 
-class TradeProposal(BaseModel):
+class TradeProposal(TradeTags):
     """A structured, sized trade ready for the risk desk."""
 
     id: str = Field(default_factory=lambda: new_id("prop"))
@@ -159,7 +191,7 @@ class RiskVerdict(BaseModel):
 # ---------------------------------------------------------------- execution
 
 
-class Order(BaseModel):
+class Order(TradeTags):
     id: str = Field(default_factory=lambda: new_id("ord"))
     proposal_id: str | None = None
     instrument: str
@@ -180,7 +212,7 @@ class Fill(BaseModel):
     realised_pnl: float = 0.0  # account currency, non-zero when the fill reduces a position
 
 
-class Position(BaseModel):
+class Position(TradeTags):
     instrument: str
     units: int  # signed: positive long, negative short
     avg_price: float
@@ -188,13 +220,14 @@ class Position(BaseModel):
     take_profit: float | None = None
     opened_at: datetime = Field(default_factory=utcnow)
     proposal_id: str | None = None
+    initial_risk: float | None = None  # account currency lost if the stop is hit, fixed at the fill
 
     @property
     def side(self) -> Side:
         return Side.LONG if self.units > 0 else Side.SHORT
 
 
-class ClosedTrade(BaseModel):
+class ClosedTrade(TradeTags):
     instrument: str
     side: Side
     units: int
@@ -205,6 +238,8 @@ class ClosedTrade(BaseModel):
     opened_at: datetime
     closed_at: datetime = Field(default_factory=utcnow)
     proposal_id: str | None = None
+    initial_risk: float | None = None  # account currency, this trade's share of the position's risk
+    r_multiple: float | None = None    # pnl / initial_risk
 
 
 class PortfolioSnapshot(BaseModel):
@@ -323,7 +358,7 @@ class MacroReport(BaseModel):
 class TechnicalView(BaseModel):
     instrument: str
     bias: Bias
-    setup: str = Field(description="Playbook setup name, or 'none'")
+    setup: Setup = Field(description="The playbook setup this view is based on, or 'none'")
     conviction: float = Field(ge=0, le=1)
     entry_low: float | None = Field(None, gt=0, description="Bottom of the entry zone")
     entry_high: float | None = Field(None, gt=0, description="Top of the entry zone")
@@ -334,8 +369,12 @@ class TechnicalView(BaseModel):
 
     @model_validator(mode="after")
     def _levels_when_directional(self) -> TechnicalView:
+        if self.setup is Setup.MACRO_ONLY:
+            raise ValueError("setup 'macro_only' is assigned by the desk; pick a playbook setup or 'none'")
         if self.bias is Bias.NEUTRAL:
             return self
+        if self.setup is Setup.NONE:
+            raise ValueError("a long or short view must name its playbook setup; with no setup, answer neutral")
         if None in (self.entry_low, self.entry_high, self.stop, self.target):
             raise ValueError("a long or short view needs entry_low, entry_high, stop and target")
         if self.entry_low > self.entry_high:
@@ -348,14 +387,6 @@ class TechnicalView(BaseModel):
 
 
 # ---------------------------------------------------------------- consensus gate
-
-
-class GateOutcome(StrEnum):
-    AGREE = "agree"                    # full size
-    MACRO_ONLY = "macro_only"          # half size
-    TECHNICAL_ONLY = "technical_only"  # no trade
-    CONFLICT = "conflict"              # no trade
-    NO_VIEW = "no_view"                # both neutral
 
 
 class GateDecision(BaseModel):

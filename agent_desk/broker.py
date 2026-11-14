@@ -22,6 +22,13 @@ from agent_desk.schemas import (
 )
 
 
+def initial_risk(entry: float, stop: float | None, units: int, conv: float) -> float | None:
+    """Account currency lost if the stop is hit from `entry`. None without a stop."""
+    if stop is None:
+        return None
+    return abs(entry - stop) * abs(units) * conv
+
+
 class PaperBroker:
     def __init__(self, account_ccy: str, starting_balance: float, slippage_pips: float = 0.0):
         self.account_ccy = account_ccy
@@ -70,26 +77,33 @@ class PaperBroker:
         pos = self.positions.get(order.instrument)
         realised = 0.0
 
-        if pos is None:
-            self.positions[order.instrument] = Position(
+        def open_position(units: int) -> Position:
+            return Position(
                 instrument=order.instrument,
-                units=signed,
+                units=units,
                 avg_price=price,
                 stop_loss=order.stop_loss,
                 take_profit=order.take_profit,
                 proposal_id=order.proposal_id,
+                initial_risk=initial_risk(price, order.stop_loss, units, conv),
+                **order.tags(),
             )
+
+        if pos is None:
+            self.positions[order.instrument] = open_position(signed)
         elif (pos.units > 0) == (signed > 0):
             total = pos.units + signed
             pos.avg_price = (pos.avg_price * pos.units + price * signed) / total
             pos.units = total
             pos.stop_loss = order.stop_loss or pos.stop_loss
             pos.take_profit = order.take_profit or pos.take_profit
+            pos.initial_risk = initial_risk(pos.avg_price, pos.stop_loss, total, conv)  # the enlarged trade's risk
         else:
             closing = min(abs(signed), abs(pos.units))
             direction = 1 if pos.units > 0 else -1
             realised = (price - pos.avg_price) * closing * direction * conv
             self.balance += realised
+            risk = pos.initial_risk * closing / abs(pos.units) if pos.initial_risk is not None else None
             self.closed_trades.append(
                 ClosedTrade(
                     instrument=pos.instrument,
@@ -101,6 +115,9 @@ class PaperBroker:
                     reason=reason,
                     opened_at=pos.opened_at,
                     proposal_id=pos.proposal_id,
+                    initial_risk=risk,
+                    r_multiple=realised / risk if risk else None,
+                    **pos.tags(),
                 )
             )
             remaining = pos.units + signed
@@ -108,15 +125,10 @@ class PaperBroker:
                 del self.positions[order.instrument]
             elif (remaining > 0) == (pos.units > 0):
                 pos.units = remaining
+                if risk is not None:
+                    pos.initial_risk -= risk  # what is left keeps its share of the original risk
             else:  # flipped through zero: the excess opens a fresh position
-                self.positions[order.instrument] = Position(
-                    instrument=order.instrument,
-                    units=remaining,
-                    avg_price=price,
-                    stop_loss=order.stop_loss,
-                    take_profit=order.take_profit,
-                    proposal_id=order.proposal_id,
-                )
+                self.positions[order.instrument] = open_position(remaining)
 
         return Fill(
             order_id=order.id,
