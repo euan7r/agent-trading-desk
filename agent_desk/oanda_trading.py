@@ -158,15 +158,36 @@ def parse_order_response(
 # ---------------------------------------------------------------- the client
 
 
-class OandaTrader(OandaFeed):
-    """Places market orders and reads trades on the practice account. Refuses anything else."""
+class OandaTradeReader(OandaFeed):
+    """Read only view of the practice account's trades. It has no method that sends an order.
+
+    The dashboard uses this class, so nothing it does can place, change or close a trade.
+    """
 
     def __init__(self, token: str, account_id: str, env: str = "practice", session=None):
         if env != "practice":
-            raise ValueError(f"Order placement only runs against the OANDA practice account, not '{env}'.")
+            raise ValueError(f"The desk only talks to the OANDA practice account, not '{env}'.")
         super().__init__(token, account_id, env, session)
-        if self.base != HOSTS["practice"]:  # belt and braces: never send an order to another host
-            raise ValueError("Order placement only runs against the OANDA practice host.")
+        if self.base != HOSTS["practice"]:  # belt and braces: never talk to another host
+            raise ValueError("The desk only talks to the OANDA practice host.")
+
+    def account_currency(self) -> str:
+        return self.get_account_summary()["currency"]
+
+    def open_trades(self) -> list[OandaTrade]:
+        data = self._get(f"/v3/accounts/{self.account_id}/openTrades")
+        return [parse_trade(t) for t in data.get("trades", [])]
+
+    def closed_trades(self, count: int = 50) -> list[OandaTrade]:
+        data = self._get(f"/v3/accounts/{self.account_id}/trades", {"state": "CLOSED", "count": count})
+        return [parse_trade(t) for t in data.get("trades", [])]
+
+    def get_trade(self, trade_id: str) -> OandaTrade:
+        return parse_trade(self._get(f"/v3/accounts/{self.account_id}/trades/{trade_id}")["trade"])
+
+
+class OandaTrader(OandaTradeReader):
+    """Places market orders and reads trades on the practice account. Refuses anything else."""
 
     def _post(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
         resp = self.session.post(f"{self.base}{path}", json=body, timeout=15)
@@ -182,9 +203,6 @@ class OandaTrader(OandaFeed):
             raise OandaError(f"OANDA {resp.status_code} on {path}: {resp.text[:200]}")
         return data
 
-    def account_currency(self) -> str:
-        return self.get_account_summary()["currency"]
-
     def place_market_order(
         self, instrument: str, units: int, stop_loss: float | None, take_profit: float | None, client_id: str | None
     ) -> OandaTrade:
@@ -192,14 +210,3 @@ class OandaTrader(OandaFeed):
             f"/v3/accounts/{self.account_id}/orders", order_body(instrument, units, stop_loss, take_profit, client_id)
         )
         return parse_order_response(data, instrument, stop_loss, take_profit, client_id)
-
-    def open_trades(self) -> list[OandaTrade]:
-        data = self._get(f"/v3/accounts/{self.account_id}/openTrades")
-        return [parse_trade(t) for t in data.get("trades", [])]
-
-    def closed_trades(self, count: int = 50) -> list[OandaTrade]:
-        data = self._get(f"/v3/accounts/{self.account_id}/trades", {"state": "CLOSED", "count": count})
-        return [parse_trade(t) for t in data.get("trades", [])]
-
-    def get_trade(self, trade_id: str) -> OandaTrade:
-        return parse_trade(self._get(f"/v3/accounts/{self.account_id}/trades/{trade_id}")["trade"])

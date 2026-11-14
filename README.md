@@ -2,7 +2,7 @@
 
 A multi-agent trading firm modelled on a sales and trading desk. Research, structuring, risk and execution agents produce, challenge and size FX trade ideas, which are paper traded against live OANDA prices and tracked against benchmarks.
 
-> Status: session 3a. The desk runs a full research → trade cycle, mirrors its orders to the OANDA **practice** account, reconciles against it every cycle, alerts by Telegram and can be scheduled for 13:00 UK on weekdays. Live trading is refused in code. The dashboard comes next.
+> Status: session 3a. The desk runs a full research → trade cycle, mirrors its orders to the OANDA **practice** account, reconciles against it every cycle, alerts by Telegram and can be scheduled for 13:00 UK on weekdays. Live trading is refused in code. A read only dashboard shows charts, the reasoning behind every trade, performance against benchmarks, flags and costs.
 
 ## One cycle
 
@@ -86,6 +86,39 @@ powershell -ExecutionPolicy Bypass -File scripts\install_schedule.ps1
 
 This creates a Task Scheduler job, `AgentTradingDesk-Cycle`, that runs one cycle at 13:00 on weekdays using `.venv`, with "run as soon as possible after a missed start" switched on. Output goes to `data/logs/cycle_<date>_<time>.log`. The task uses the PC's local time, which must be UK time, and runs only while you are logged on. Add `-Remove` to delete it, or `-Time 12:30` to change the time.
 
+## Dashboard
+
+```
+streamlit run dashboard/app.py                  # the real book and the OANDA practice account
+streamlit run dashboard/app.py -- --dry-run     # the dry run database, offline (run a dry cycle first)
+```
+
+It opens at http://localhost:8501. The dashboard is **read only**: it never places, edits or closes an order. The only OANDA client it uses, `OandaTradeReader`, has no method that sends one, and a test checks the dashboard code never references the order client or the broker.
+
+| Page | What it shows |
+|---|---|
+| Charts | TradingView Lightweight Charts from OANDA candles, with pair and timeframe (M15, H1, H4, D) selectors. Each open trade's entry, stop and target as price lines; entry and exit markers coloured by setup. Toggle the overlays the agents see: EMA 20/50/200, previous day high and low, swing levels, pin bars. |
+| Trades and reasoning | Open and closed trades. Click one for its full chain: news brief, macro view, technical view and setup, gate path, devil's advocate critique, every risk engine check, risk officer verdict, size cuts and R multiple. |
+| Performance | Equity against the S&P 500 (OANDA `SPX500_USD` daily), cash at SONIA (Bank of England `IUDSOIA`), a simple trend following baseline on the same pairs with the same risk per trade, and the S&P 500 scaled to the desk's volatility. Sharpe, maximum drawdown, correlation to the S&P. Breakdowns by setup, gate path and pair; R multiple distribution. |
+| Activity and flags | Latest cycles, reconciliation flags, errors, conflicts and filtered setups. |
+| Costs | Tokens and estimated spend per agent and per cycle. |
+
+How it works:
+- The chart is drawn once and polls a small JSON endpoint on `127.0.0.1` every 5 seconds, updating in place, so zoom and scroll are never reset. The endpoint answers GET only.
+- Every calculation lives in `agent_desk/analysis/` as plain tested Python. `dashboard/app.py` only lays the results out.
+- OANDA and benchmark fetches go through the SQLite cache (a few seconds for live candles, 30 minutes for daily candles, 12 hours for SONIA). In dry run mode nothing touches the network; anything never cached is replaced by sample data and labelled SAMPLE DATA.
+- The chart library is loaded from unpkg.com, so the Charts page needs internet access even in dry run mode.
+
+### Screenshots
+
+Taken from the dry run database, so prices are sample data and every view is scripted.
+
+| | |
+|---|---|
+| ![Charts](docs/screenshots/charts.jpg) | ![Trades and reasoning](docs/screenshots/trades.jpg) |
+| ![Performance](docs/screenshots/performance.jpg) | ![Activity and flags](docs/screenshots/activity.jpg) |
+| ![Costs](docs/screenshots/costs.jpg) | |
+
 ## Setup attribution
 
 Every trade is tagged with the strategy it came from, so performance can be measured per setup.
@@ -122,6 +155,8 @@ Per setup it prints the number of trades, win rate, average R, expectancy (accou
 | `agent_desk/state.py` | Persists the book so restarts lose nothing |
 | `agent_desk/storage.py` | SQLite event log, data cache, raw inputs per cycle |
 | `agent_desk/run.py`, `agent_desk/report.py` | CLI and the cycle report |
+| `agent_desk/analysis/` | Everything the dashboard calculates: performance and benchmarks, trade reasoning chains, activity, costs, chart data, cached data sources, the chart's local JSON endpoint |
+| `dashboard/` | The Streamlit app and the chart page (layout only) |
 
 ## Design principles
 

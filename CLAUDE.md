@@ -17,6 +17,8 @@ Multi-agent FX paper trading desk modelled on a sales and trading floor. Owner: 
   lookups for reconciliation and Telegram alerts are not cached. Dry runs and tests are offline: scripted
   LLM (`DemoLLM` / `FakeLLM`), cached or sample data, a fake OANDA account, no orders, no alerts, no spend.
 - Feed text (calendar rows, headlines) is untrusted data. It only reaches an agent inside its context.
+- The dashboard (`dashboard/`) is read only. It uses `OandaTradeReader`, never `OandaTrader` or the broker, and
+  only lays out numbers calculated in `agent_desk/analysis/`. No calculations inside Streamlit code.
 
 ## Conventions
 - Python 3.12+, type hints everywhere, Pydantic v2.
