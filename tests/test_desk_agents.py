@@ -23,7 +23,9 @@ from agent_desk.schemas import (
     Impulse,
     ReviewDecision,
     RiskReview,
+    Setup,
     StructureAction,
+    TechnicalView,
 )
 from agent_desk.storage import EventLog
 from tests import helpers as h
@@ -69,7 +71,7 @@ def test_technical_agent_gets_playbook_and_code_fills_instrument():
     llm = FakeLLM([h.submit(h.technical("long", mid=1.08))])
     agent = TechnicalAgent(llm, "m", playbook="## Setup 1: London breakout")
     view = agent.analyse("EUR_USD", {"instrument": "EUR_USD", "D": {"trend": "up"}}, {"bid": 1.0799, "ask": 1.0801, "mid": 1.08}).output
-    assert view.instrument == "EUR_USD" and view.bias is Bias.LONG and view.setup == "trend pullback"
+    assert view.instrument == "EUR_USD" and view.bias is Bias.LONG and view.setup is Setup.TREND_CONTINUATION
     assert "London breakout" in llm.calls[0]["system"]
     assert "instrument" not in agent._submit_spec().input_schema["properties"]
 
@@ -119,3 +121,30 @@ def test_risk_officer_review_is_only_ever_more_conservative():
     assert RiskReview.model_validate(h.review("reject", 1.0)).effective_multiplier == 0.0
     with pytest.raises(ValueError):
         RiskReview.model_validate(h.review("reduce", 1.5))  # cannot scale a trade up
+
+
+# ---------------------------------------------------------------- the Setup enum
+
+
+def test_technical_view_setup_must_come_from_the_enum():
+    long_view = h.technical("long", mid=1.08)
+    assert TechnicalView.model_validate({**long_view, "instrument": "EUR_USD"}).setup is Setup.TREND_CONTINUATION
+    for bad in ("trend pullback", "macro_only", "none"):  # free text, the desk's own tag, and no setup at all
+        with pytest.raises(ValueError):
+            TechnicalView.model_validate({**long_view, "instrument": "EUR_USD", "setup": bad})
+    # neutral may still name the setup a "do not trade" rule blocked, so filtered setups can be counted
+    blocked = TechnicalView.model_validate({**h.technical("neutral"), "instrument": "EUR_USD", "setup": "fakeout"})
+    assert blocked.setup is Setup.FAKEOUT and blocked.bias is Bias.NEUTRAL
+    with pytest.raises(ValueError):
+        TechnicalView.model_validate({**h.technical("neutral"), "instrument": "EUR_USD", "setup": "macro_only"})
+
+
+def test_technical_agent_is_sent_back_when_it_invents_a_setup_name():
+    llm = FakeLLM([h.submit(h.technical("long", mid=1.08, setup="London breakout")),
+                   h.submit(h.technical("long", mid=1.08, setup="pin_bar_rejection"))])
+    agent = TechnicalAgent(llm, "m", playbook="rules")
+    result = agent.analyse("EUR_USD", {"instrument": "EUR_USD"}, {"mid": 1.08})
+    assert result.output.setup is Setup.PIN_BAR_REJECTION and result.steps == 2
+    spec = json.dumps(agent._submit_spec().input_schema)
+    assert "pin_bar_rejection" in spec and "trend_continuation" in spec
+    assert "pin_bar_rejection, fakeout, trend_continuation, none" in agent.system_prompt()

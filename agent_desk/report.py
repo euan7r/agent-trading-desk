@@ -16,6 +16,7 @@ from agent_desk.schemas import (
     MacroView,
     PortfolioSnapshot,
     RiskReview,
+    Setup,
     TechnicalView,
     TradeProposal,
 )
@@ -36,6 +37,7 @@ class PairOutcome(BaseModel):
     technical: TechnicalView | None = None
     gate: GateDecision | None = None
     conviction: float | None = None
+    setup: Setup | None = None        # what a trade on this pair is attributed to
     critique: Critique | None = None
     levels_source: str | None = None  # "structurer" or "atr_rules"
     proposal: TradeProposal | None = None
@@ -122,8 +124,9 @@ def render(r: CycleReport) -> str:
         add("")
         add("EXITS (stops and targets hit since last cycle)")
         for t in r.exits:
+            r_mult = f", {t.r_multiple:+.2f}R" if t.r_multiple is not None else ""
             add(f"  {t.instrument} {t.side.value} {t.units:,} closed at {_px(t.exit_price)} ({t.reason}):"
-                f" {t.pnl:+,.2f} {r.account_ccy}")
+                f" {t.pnl:+,.2f} {r.account_ccy}{r_mult}, setup {t.setup.value}")
 
     add("")
     add("VIEWS AND GATE")
@@ -142,7 +145,7 @@ def render(r: CycleReport) -> str:
         if p.macro and p.gate and p.gate.trade:
             add(f"      thesis: {p.macro.thesis}")
         if p.technical and p.technical.bias.value != "neutral":
-            add(f"      technical setup: {p.technical.setup}")
+            add(f"      technical setup: {p.technical.setup.value}")
         if p.critique:
             add(f"      devil's advocate: {p.critique.verdict.value}, penalty {p.critique.conviction_penalty:.2f}"
                 f" → conviction {p.conviction:.2f}")

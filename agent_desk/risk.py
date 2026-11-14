@@ -75,7 +75,7 @@ class RiskEngine:
         check("min_conviction", p.conviction >= L.min_conviction, f"{p.conviction:.2f} vs {L.min_conviction:.2f}")
         check(
             "min_reward_to_risk",
-            p.reward_to_risk >= L.min_reward_to_risk,
+            p.reward_to_risk >= L.min_reward_to_risk - 1e-9,  # a target at exactly the minimum passes despite float rounding
             f"{p.reward_to_risk:.2f} vs {L.min_reward_to_risk:.2f}",
         )
 

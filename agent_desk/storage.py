@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from agent_desk.schemas import ClosedTrade, PortfolioSnapshot
+from agent_desk.schemas import ClosedTrade, PortfolioSnapshot, TechnicalView
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS events (
@@ -55,8 +55,31 @@ CREATE TABLE IF NOT EXISTS closed_trades (
     reason       TEXT NOT NULL,
     opened_at    TEXT NOT NULL,
     closed_at    TEXT NOT NULL,
-    proposal_id  TEXT
+    proposal_id  TEXT,
+    setup             TEXT NOT NULL DEFAULT 'none',
+    initial_risk      REAL,     -- account currency at risk between the fill and the stop
+    r_multiple        REAL,     -- pnl / initial_risk
+    gate_path         TEXT,     -- agree (macro and technical) or macro_only
+    conviction        REAL,     -- final conviction, after the Devil's Advocate
+    advocate_reduced  INTEGER NOT NULL DEFAULT 0,
+    officer_reduced   INTEGER NOT NULL DEFAULT 0
 );
+
+-- Every view the Technical agent produced, traded or not, and where its pair ended up.
+CREATE TABLE IF NOT EXISTS technical_views (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts            TEXT NOT NULL,
+    run_id        TEXT,
+    instrument    TEXT NOT NULL,
+    bias          TEXT NOT NULL,
+    setup         TEXT NOT NULL,
+    conviction    REAL NOT NULL,
+    gate_outcome  TEXT,
+    status        TEXT NOT NULL,   -- the pair's outcome: traded, no_trade, not_executed, skipped, error
+    stage         TEXT NOT NULL,   -- the stage that outcome was decided at
+    payload       TEXT NOT NULL    -- the full TechnicalView
+);
+CREATE INDEX IF NOT EXISTS idx_views_setup ON technical_views(setup, ts);
 
 -- Desk state that must survive a restart (broker book). One JSON blob per key.
 CREATE TABLE IF NOT EXISTS state (
@@ -84,6 +107,18 @@ CREATE INDEX IF NOT EXISTS idx_raw_run ON raw_data(run_id, kind);
 """
 
 
+# Attribution columns added with playbook v1; `_migrate` adds them to older databases.
+CLOSED_TRADE_COLUMNS = {
+    "setup": "TEXT NOT NULL DEFAULT 'none'",
+    "initial_risk": "REAL",
+    "r_multiple": "REAL",
+    "gate_path": "TEXT",
+    "conviction": "REAL",
+    "advocate_reduced": "INTEGER NOT NULL DEFAULT 0",
+    "officer_reduced": "INTEGER NOT NULL DEFAULT 0",
+}
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -100,7 +135,15 @@ class EventLog:
         if str(path) != ":memory:":
             self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.executescript(SCHEMA)
+        self._migrate()
         self._conn.commit()
+
+    def _migrate(self) -> None:
+        """Add columns that databases created by earlier sessions do not have yet."""
+        have = {row["name"] for row in self._conn.execute("PRAGMA table_info(closed_trades)")}
+        for name, decl in CLOSED_TRADE_COLUMNS.items():
+            if name not in have:
+                self._conn.execute(f"ALTER TABLE closed_trades ADD COLUMN {name} {decl}")
 
     def close(self) -> None:
         self._conn.close()
@@ -133,10 +176,23 @@ class EventLog:
     def record_closed_trade(self, t: ClosedTrade) -> None:
         self._exec(
             "INSERT INTO closed_trades (instrument, side, units, entry_price, exit_price, pnl, reason,"
-            " opened_at, closed_at, proposal_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " opened_at, closed_at, proposal_id, setup, initial_risk, r_multiple, gate_path, conviction,"
+            " advocate_reduced, officer_reduced) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 t.instrument, t.side.value, t.units, t.entry_price, t.exit_price, t.pnl, t.reason,
                 t.opened_at.isoformat(), t.closed_at.isoformat(), t.proposal_id,
+                t.setup.value, t.initial_risk, t.r_multiple, t.gate_path.value if t.gate_path else None,
+                t.conviction, int(t.advocate_reduced), int(t.officer_reduced),
+            ),
+        )
+
+    def record_technical_view(self, view: TechnicalView, gate_outcome: str | None, status: str, stage: str) -> None:
+        self._exec(
+            "INSERT INTO technical_views (ts, run_id, instrument, bias, setup, conviction, gate_outcome,"
+            " status, stage, payload) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                _now(), self.run_id, view.instrument, view.bias.value, view.setup.value, view.conviction,
+                gate_outcome, status, stage, view.model_dump_json(),
             ),
         )
 
@@ -226,3 +282,8 @@ class EventLog:
         with self._lock:
             rows = self._conn.execute("SELECT * FROM closed_trades ORDER BY closed_at").fetchall()
         return [dict(r) for r in rows]
+
+    def technical_views(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM technical_views ORDER BY id").fetchall()
+        return [{**dict(r), "payload": json.loads(r["payload"])} for r in rows]

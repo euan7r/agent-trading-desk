@@ -43,7 +43,7 @@ class RiskSettings(BaseModel):
     max_gross_leverage: float = 5.0
     max_instrument_leverage: float = 3.0
     daily_loss_limit_pct: float = 2.0
-    min_reward_to_risk: float = 1.5
+    min_reward_to_risk: float = 2.0
     min_conviction: float = 0.55
 
 
@@ -82,6 +82,17 @@ class StructureSettings(BaseModel):
     reduce_multiplier: float = 0.5          # Devil's Advocate verdict "reduce"
     min_conviction_scale: float = 0.5       # size at the minimum allowed conviction
     lot_step: int = 1000
+
+
+class FeatureSettings(BaseModel):
+    """Thresholds for the code computed flags the Technical agent reads. Distances are in ATRs."""
+
+    pin_bar_wick_ratio: float = 2 / 3       # playbook: wick at least 2/3 of the candle's range
+    pin_bar_lookback: int = 3               # report pin bars among this many latest candles
+    ema_slope_bars: int = 5                 # EMA slope is measured over this many bars
+    ema_flat_atr: float = 0.25              # an EMA that moved less than this over the window is flat
+    ema_tangled_atr: float = 0.5            # EMA 20/50 closer than this, or crossed in the window, are tangled
+    overlap_bars: int = 5                   # candles averaged for the overlap (chop) ratio
 
 
 class DataSettings(BaseModel):
@@ -131,6 +142,7 @@ class Settings(BaseModel):
     budget: BudgetSettings = Field(default_factory=BudgetSettings)
     gate: GateSettings = Field(default_factory=GateSettings)
     structure: StructureSettings = Field(default_factory=StructureSettings)
+    features: FeatureSettings = Field(default_factory=FeatureSettings)
     data: DataSettings = Field(default_factory=DataSettings)
     agents: AgentTiers = Field(default_factory=AgentTiers)
     secrets: Secrets = Field(default_factory=Secrets, repr=False)

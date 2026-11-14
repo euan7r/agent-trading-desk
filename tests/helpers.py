@@ -88,12 +88,13 @@ def macro_views(**bias_by_pair) -> dict:
     ]}
 
 
-def technical(bias: str, mid: float | None = None, atr: float = 0.008, conviction: float = 0.7) -> dict:
+def technical(bias: str, mid: float | None = None, atr: float = 0.008, conviction: float = 0.7,
+              setup: str = "trend_continuation") -> dict:
     if bias == "neutral":
         return {"bias": "neutral", "setup": "none", "conviction": 0.2, "reasoning": "No playbook setup present."}
     sign = 1 if bias == "long" else -1
     return {
-        "bias": bias, "setup": "trend pullback", "conviction": conviction,
+        "bias": bias, "setup": setup, "conviction": conviction,
         "entry_low": mid - 0.1 * atr, "entry_high": mid + 0.1 * atr,
         "stop": mid - sign * atr, "target": mid + sign * 2.5 * atr,
         "reasoning": "Higher highs and higher lows, pullback into the 20 EMA.",

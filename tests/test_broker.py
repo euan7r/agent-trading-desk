@@ -1,7 +1,7 @@
 import pytest
 
 from agent_desk.broker import PaperBroker
-from agent_desk.schemas import Order, Quote, Side
+from agent_desk.schemas import GateOutcome, Order, Quote, Setup, Side
 
 
 @pytest.fixture
@@ -71,3 +71,58 @@ def test_stop_and_take_profit(broker, quotes):
     reasons = {t.instrument: t.reason for t in broker.closed_trades}
     assert reasons == {"EUR_USD": "stop_loss", "USD_JPY": "take_profit"}
     assert broker.positions == {}
+
+
+# ---------------------------------------------------------------- setup attribution
+
+
+def tagged(**kw):
+    base = dict(instrument="EUR_USD", side=Side.LONG, units=10_000, stop_loss=1.0780, take_profit=1.0850,
+                setup=Setup.PIN_BAR_REJECTION, gate_path=GateOutcome.AGREE, conviction=0.72,
+                advocate_reduced=True, officer_reduced=False)
+    return Order(**{**base, **kw})
+
+
+def test_tags_and_initial_risk_ride_from_order_to_position_to_closed_trade(broker, quotes):
+    broker.execute(tagged(), quotes)
+    conv = 1 / quotes["GBP_USD"].mid
+    pos = broker.positions["EUR_USD"]
+    assert pos.tags() == tagged().tags()
+    risk = pos.initial_risk
+    assert risk == pytest.approx((1.0801 - 1.0780) * 10_000 * conv)  # fill to stop, in GBP
+
+    quotes["EUR_USD"] = Quote(instrument="EUR_USD", bid=1.0850, ask=1.0851)
+    broker.check_exits(quotes)
+    trade = broker.closed_trades[0]
+    assert (trade.setup, trade.gate_path, trade.conviction) == (Setup.PIN_BAR_REJECTION, GateOutcome.AGREE, 0.72)
+    assert trade.advocate_reduced and not trade.officer_reduced
+    assert trade.initial_risk == pytest.approx(risk)
+    assert trade.r_multiple == pytest.approx(49 / 21)  # +49 pips against 21 pips risked
+
+
+def test_stopped_trade_is_about_minus_one_r(broker, quotes):
+    broker.execute(tagged(), quotes)
+    quotes["EUR_USD"] = Quote(instrument="EUR_USD", bid=1.0779, ask=1.0780)  # one pip past the stop
+    broker.check_exits(quotes)
+    assert broker.closed_trades[0].r_multiple == pytest.approx(-22 / 21)
+
+
+def test_partial_close_splits_the_initial_risk(broker, quotes):
+    broker.execute(tagged(), quotes)
+    full = broker.positions["EUR_USD"].initial_risk
+    quotes["EUR_USD"] = Quote(instrument="EUR_USD", bid=1.0822, ask=1.0823)
+    broker.execute(Order(instrument="EUR_USD", side=Side.SHORT, units=4_000), quotes)
+    part = broker.closed_trades[0]
+    assert part.initial_risk == pytest.approx(full * 0.4) and part.r_multiple == pytest.approx(1.0)
+    assert broker.positions["EUR_USD"].initial_risk == pytest.approx(full * 0.6)
+    broker.close_position("EUR_USD", quotes)
+    assert broker.closed_trades[1].r_multiple == pytest.approx(1.0)
+    assert broker.closed_trades[1].setup is Setup.PIN_BAR_REJECTION
+
+
+def test_no_stop_means_no_r_multiple(broker, quotes):
+    broker.execute(Order(instrument="EUR_USD", side=Side.LONG, units=10_000), quotes)
+    assert broker.positions["EUR_USD"].initial_risk is None
+    broker.close_position("EUR_USD", quotes)
+    trade = broker.closed_trades[0]
+    assert trade.r_multiple is None and trade.setup is Setup.NONE and trade.gate_path is None

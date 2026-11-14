@@ -42,6 +42,7 @@ from agent_desk.schemas import (
     GateOutcome,
     Order,
     Quote,
+    Setup,
     Side,
     StructureAction,
     TradeIdea,
@@ -199,7 +200,9 @@ class Orchestrator:
                     raise RuntimeError("no quote")
                 daily = self.market.get_candles(pair, "D", 250)
                 h4 = self.market.get_candles(pair, "H4", 150)
-                features[pair] = feat.build_features(pair, daily, h4, now, s.structure.atr_period)
+                features[pair] = feat.build_features(
+                    pair, daily, h4, now, s.structure.atr_period, price=quotes[pair].mid, params=s.features
+                )
                 daily_atr[pair] = feat.atr([c for c in daily if c.complete], s.structure.atr_period)
             except Exception as exc:
                 outcomes[pair].stop(ERROR, "market_data", f"{type(exc).__name__}: {exc}")
@@ -242,6 +245,10 @@ class Orchestrator:
                     out.stop(ERROR, out.stage, f"{type(exc).__name__}: {exc}")
                     self._event("agent_error", {"instrument": pair, "stage": out.stage, "error": out.detail})
                 self._event("pair_outcome", out)
+                if out.technical is not None:  # every view is kept, traded or not, for setup attribution
+                    self.log.record_technical_view(
+                        out.technical, out.gate.outcome.value if out.gate else None, out.status, out.stage
+                    )
 
         # wrap up ---------------------------------------------------------------
         report.equity_end = broker.snapshot(quotes)
@@ -284,6 +291,7 @@ class Orchestrator:
         side = out.gate.direction
         agreed = out.gate.outcome is GateOutcome.AGREE
         out.conviction = (out.macro.conviction + out.technical.conviction) / 2 if agreed else out.macro.conviction
+        out.setup = out.technical.setup if agreed else Setup.MACRO_ONLY  # what this trade is attributed to
         idea = TradeIdea(
             author="consensus_gate", instrument=pair, direction=side, thesis=out.macro.thesis,
             catalysts=out.macro.catalysts, invalidation=out.macro.invalidation, conviction=out.conviction,
@@ -343,6 +351,8 @@ class Orchestrator:
         proposal = TradeProposal(
             idea_id=idea.id, instrument=pair, side=side, units=units, entry_price=entry,
             stop_loss=stop, take_profit=target, conviction=out.conviction, rationale=rationale,
+            setup=out.setup, gate_path=out.gate.outcome,
+            advocate_reduced=out.critique.verdict is CritiqueVerdict.REDUCE,
         )
         out.proposal = proposal
         self._event("trade_proposal", proposal)
@@ -379,7 +389,7 @@ class Orchestrator:
             out.stop(NO_TRADE, "risk_officer", "rejected: " + out.review.reasons[0])
             return
         if final_units != units:
-            proposal = proposal.model_copy(update={"units": final_units})
+            proposal = proposal.model_copy(update={"units": final_units, "officer_reduced": True})
             out.proposal = proposal
 
         out.stage = "execution"
@@ -387,12 +397,13 @@ class Orchestrator:
             out.stop(NOT_EXECUTED, "execution", "approved, but the market is closed so no order was sent")
             return
         order = Order(proposal_id=proposal.id, instrument=pair, side=side, units=final_units,
-                      stop_loss=proposal.stop_loss, take_profit=proposal.take_profit)
+                      stop_loss=proposal.stop_loss, take_profit=proposal.take_profit, **proposal.tags())
         out.fill = broker.execute(order, quotes)
         self._event("order", order)
         self._event("fill", out.fill)
         self._save(broker, trading_day)
-        out.stop(TRADED, "execution", f"{side.value} {final_units:,} units, {out.gate.outcome.value}")
+        out.stop(TRADED, "execution",
+                 f"{side.value} {final_units:,} units, {out.gate.outcome.value}, setup {out.setup.value}")
 
     # ------------------------------------------------------------ misc
 
