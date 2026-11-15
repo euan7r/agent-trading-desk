@@ -1,0 +1,9 @@
+# Streamlit settings for the dashboard (streamlit run dashboard/app.py).
+[theme]
+base = "light"
+
+[server]
+address = "localhost"       # the dashboard is only reachable from this PC
+
+[browser]
+gatherUsageStats = false

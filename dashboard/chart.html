@@ -1,0 +1,166 @@
+<!--
+  Price chart for the dashboard. Drawn once, then it polls the local JSON endpoint and updates in
+  place, so zoom and scroll survive every refresh. Read only: it only ever sends GET requests.
+  It only draws real candles: with none, it says "No market data" instead of drawing anything.
+  Placeholders (__ENDPOINT__, __PAIR__, __TF__, __PRICE__, __POLL_MS__) are filled in by dashboard/app.py.
+-->
+<style>
+  body { margin: 0; font-family: "Source Sans Pro", -apple-system, "Segoe UI", sans-serif; color: #31333f; background: #fff; }
+  #bar { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; font-size: 13px; padding: 2px 2px 8px; }
+  #bar label { cursor: pointer; white-space: nowrap; }
+  #bar .sw { display: inline-block; width: 14px; height: 3px; vertical-align: middle; margin-right: 3px; }
+  #status { margin-left: auto; color: #6b7280; }
+  #status.err { color: #b91c1c; }
+  #wrap { position: relative; }
+  #chart { height: 520px; border: 1px solid #e5e7eb; border-radius: 6px; }
+  #nodata { display: none; position: absolute; inset: 0; z-index: 5; background: #fff; border: 1px solid #e5e7eb;
+            border-radius: 6px; flex-direction: column; align-items: center; justify-content: center; text-align: center; }
+  #nodata h2 { margin: 0 0 8px; font-size: 26px; color: #b91c1c; }
+  #nodata p { margin: 0; max-width: 520px; color: #6b7280; font-size: 14px; }
+  #legend { font-size: 12px; color: #6b7280; padding: 6px 2px 0; display: flex; flex-wrap: wrap; gap: 4px 14px; }
+  #legend .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 4px; }
+  #legend a { color: #6b7280; margin-left: auto; }
+</style>
+<div id="bar">
+  <label><input type="checkbox" data-k="ema20" checked><span class="sw" style="background:#f59e0b"></span>EMA 20</label>
+  <label><input type="checkbox" data-k="ema50" checked><span class="sw" style="background:#3b82f6"></span>EMA 50</label>
+  <label><input type="checkbox" data-k="ema200" checked><span class="sw" style="background:#8b5cf6"></span>EMA 200</label>
+  <label><input type="checkbox" data-k="prev" checked>Previous day high / low</label>
+  <label><input type="checkbox" data-k="swings" checked>Swing levels</label>
+  <label><input type="checkbox" data-k="pins" checked>Pin bars</label>
+  <label><input type="checkbox" data-k="trades" checked>Trades</label>
+  <span id="status">loading…</span>
+</div>
+<div id="wrap">
+  <div id="chart"></div>
+  <div id="nodata"><h2>No market data</h2><p id="nodata-why"></p></div>
+</div>
+<div id="legend"></div>
+<script src="https://unpkg.com/lightweight-charts@4.2.3/dist/lightweight-charts.standalone.production.js"></script>
+<script>
+(function () {
+  const ENDPOINT = "__ENDPOINT__/chart?pair=__PAIR__&tf=__TF__&price=__PRICE__";
+  const noData = document.getElementById("nodata");
+  const showNoData = (why) => {
+    document.getElementById("nodata-why").textContent = why || "";
+    noData.style.display = "flex";
+  };
+  const POLL_MS = __POLL_MS__;
+  const statusEl = document.getElementById("status");
+  const setStatus = (html, err) => { statusEl.innerHTML = html; statusEl.className = err ? "err" : ""; };
+
+  if (!window.LightweightCharts) {
+    setStatus("Could not load the chart library (needs internet access to unpkg.com).", true);
+    return;
+  }
+  const LC = LightweightCharts;
+  const chart = LC.createChart(document.getElementById("chart"), {
+    autoSize: true,
+    layout: { background: { color: "#ffffff" }, textColor: "#31333f" },
+    grid: { vertLines: { color: "#f3f4f6" }, horzLines: { color: "#f3f4f6" } },
+    crosshair: { mode: LC.CrosshairMode.Normal },
+    timeScale: { timeVisible: true, secondsVisible: false, rightOffset: 6 },
+  });
+  const candles = chart.addCandlestickSeries({
+    upColor: "#16a34a", downColor: "#dc2626", borderVisible: false, wickUpColor: "#16a34a", wickDownColor: "#dc2626",
+  });
+  const line = (color) => chart.addLineSeries({
+    color, lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false,
+  });
+  const emas = { "20": line("#f59e0b"), "50": line("#3b82f6"), "200": line("#8b5cf6") };
+
+  const toggles = {};
+  document.querySelectorAll("#bar input").forEach((box) => {
+    toggles[box.dataset.k] = box.checked;
+    box.addEventListener("change", () => { toggles[box.dataset.k] = box.checked; if (last) draw(last); });
+  });
+
+  let last = null, lastTime = null, firstTime = null, priceLines = [], lineKey = "";
+
+  function drawCandles(d) {
+    const bars = d.candles;
+    if (!bars.length) return;
+    // First load, or the data set itself changed: load everything and show the latest bars.
+    if (lastTime === null || bars[0].time !== firstTime && bars[bars.length - 1].time < lastTime) {
+      candles.applyOptions({ priceFormat: { type: "price", precision: d.digits, minMove: Math.pow(10, -d.digits) } });
+      candles.setData(bars);
+      chart.timeScale().setVisibleLogicalRange({ from: Math.max(bars.length - 140, 0), to: bars.length + 6 });
+    } else {
+      // Later refreshes only touch the newest bars, so the view the user chose stays where it is.
+      for (const bar of bars) if (bar.time >= lastTime) candles.update(bar);
+    }
+    firstTime = bars[0].time;
+    lastTime = bars[bars.length - 1].time;
+  }
+
+  function wantedLines(d) {
+    const out = [];
+    if (toggles.prev && d.prev_day) {
+      out.push({ price: d.prev_day.high, color: "#9ca3af", style: LC.LineStyle.Dashed, title: "prev day high" });
+      out.push({ price: d.prev_day.low, color: "#9ca3af", style: LC.LineStyle.Dashed, title: "prev day low" });
+    }
+    if (toggles.swings) {
+      for (const s of d.swings.highs) out.push({ price: s.price, color: "#fb7185", style: LC.LineStyle.Dotted, title: "swing " + s.label });
+      for (const s of d.swings.lows) out.push({ price: s.price, color: "#34d399", style: LC.LineStyle.Dotted, title: "swing " + s.label });
+    }
+    if (toggles.trades) {
+      for (const t of d.trades) {
+        out.push({ price: t.entry, color: t.color, style: LC.LineStyle.Solid, width: 2, title: t.side + " " + t.setup + " entry" });
+        if (t.stop !== null) out.push({ price: t.stop, color: "#dc2626", style: LC.LineStyle.Solid, width: 2, title: "stop" });
+        if (t.target !== null) out.push({ price: t.target, color: "#16a34a", style: LC.LineStyle.Solid, width: 2, title: "target" });
+      }
+    }
+    return out;
+  }
+
+  function draw(d) {
+    drawCandles(d);
+    for (const p of ["20", "50", "200"]) emas[p].setData(toggles["ema" + p] ? d.ema[p] : []);
+
+    const lines = wantedLines(d), key = JSON.stringify(lines);
+    if (key !== lineKey) {
+      priceLines.forEach((l) => candles.removePriceLine(l));
+      priceLines = lines.map((l) => candles.createPriceLine({
+        price: l.price, color: l.color, lineStyle: l.style, lineWidth: l.width || 1, axisLabelVisible: true, title: l.title,
+      }));
+      lineKey = key;
+    }
+
+    let markers = toggles.trades ? d.markers.slice() : [];
+    if (toggles.pins) {
+      markers = markers.concat(d.pins.map((p) => ({
+        time: p.time, position: p.direction === "bullish" ? "belowBar" : "aboveBar", shape: "square",
+        color: "#111827", text: "pin",
+      })));
+    }
+    markers.sort((a, b) => a.time - b.time);
+    candles.setMarkers(markers);
+
+    document.getElementById("legend").innerHTML =
+      Object.entries(d.setup_colors).map(([name, c]) => `<span><span class="dot" style="background:${c}"></span>${name}</span>`).join("") +
+      `<a href="https://www.tradingview.com/" target="_blank" rel="noopener">Charts by TradingView Lightweight Charts</a>`;
+    setStatus(`${d.instrument} ${d.timeframe} · ${d.price_name} · UK time · ${d.candles.length} bars · updated ${d.updated}`);
+  }
+
+  async function refresh() {
+    try {
+      const resp = await fetch(ENDPOINT, { method: "GET", cache: "no-store" });
+      const d = await resp.json();
+      if (d.error) { setStatus(d.error, true); if (!last) showNoData(d.error); return; }
+      if (!d.candles.length) {
+        setStatus(`${d.instrument} ${d.timeframe} · ${d.price_name} · no market data`, true);
+        showNoData(d.no_data_reason);
+        return;
+      }
+      noData.style.display = "none";
+      last = d;
+      draw(d);
+    } catch (e) {
+      setStatus("Chart data endpoint not reachable; retrying.", true);
+      if (!last) showNoData("The dashboard's chart data endpoint is not reachable. Retrying.");
+    }
+  }
+  refresh();
+  setInterval(refresh, POLL_MS);
+})();
+</script>

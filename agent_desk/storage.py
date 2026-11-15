@@ -268,6 +268,25 @@ class EventLog:
             rows = self._conn.execute(sql, params + (limit,)).fetchall()
         return [{**dict(r), "payload": json.loads(r["payload"])} for r in rows]
 
+    def events(
+        self, type: str | None = None, run_id: str | None = None, contains: str | None = None,
+        limit: int = 1000, newest_first: bool = True,
+    ) -> list[dict[str, Any]]:
+        """Events filtered by type, run and a substring of the payload (e.g. a proposal id)."""
+        where, params = [], []
+        for clause, value in (("type = ?", type), ("run_id = ?", run_id)):
+            if value is not None:
+                where.append(clause)
+                params.append(value)
+        if contains:
+            where.append("instr(payload, ?) > 0")
+            params.append(contains)
+        sql = "SELECT * FROM events" + (" WHERE " + " AND ".join(where) if where else "")
+        sql += f" ORDER BY id {'DESC' if newest_first else 'ASC'} LIMIT ?"
+        with self._lock:
+            rows = self._conn.execute(sql, (*params, limit)).fetchall()
+        return [{**dict(r), "payload": json.loads(r["payload"])} for r in rows]
+
     def usage_by_agent(self) -> list[dict[str, Any]]:
         with self._lock:
             rows = self._conn.execute(

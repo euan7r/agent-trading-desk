@@ -16,6 +16,9 @@ from agent_desk.schemas import CalendarEvent, Candle, NewsItem, Quote
 USD_VALUE = {"USD": 1.0, "EUR": 1.08, "GBP": 1.27, "JPY": 1 / 152.0, "CHF": 1.13, "AUD": 0.66, "CAD": 0.73, "NZD": 0.60}
 DRIFT = {"EUR_USD": 0.00012, "GBP_USD": -0.00010, "USD_JPY": 0.00008}  # per H4 bar, as a fraction
 H4_BARS = 1500
+REFERENCE_PRICE = {"SPX500_USD": 6000.0}  # instruments that are not currency pairs
+SUB_BARS = {"M15": 16, "H1": 4}           # bars per 4 hour candle
+SONIA_PCT = 3.98
 
 
 def _anchor(now: datetime | None = None) -> datetime:
@@ -25,7 +28,7 @@ def _anchor(now: datetime | None = None) -> datetime:
 
 def _h4_series(instrument: str, now: datetime | None = None) -> list[Candle]:
     base, quote = split(instrument)
-    price = USD_VALUE[base] / USD_VALUE[quote]
+    price = REFERENCE_PRICE.get(instrument) or USD_VALUE[base] / USD_VALUE[quote]
     rng = random.Random(f"sample:{instrument}")
     drift = DRIFT.get(instrument, 0.0)
     vol = 0.0016
@@ -44,6 +47,12 @@ def _h4_series(instrument: str, now: datetime | None = None) -> list[Candle]:
 
 def candles(instrument: str, granularity: str = "H4", count: int = 100, now: datetime | None = None) -> list[Candle]:
     h4 = _h4_series(instrument, now)
+    if granularity in SUB_BARS:
+        n = SUB_BARS[granularity]
+        out: list[Candle] = []
+        for bar in h4[-(count // n + 1):]:
+            out.extend(_split_bar(instrument, bar, n))
+        return out[-count:]
     if granularity != "D":
         return h4[-count:]
     days = []
@@ -56,6 +65,40 @@ def candles(instrument: str, granularity: str = "H4", count: int = 100, now: dat
             )
         )
     return days[-count:]
+
+
+def _split_bar(instrument: str, bar: Candle, n: int) -> list[Candle]:
+    """Break one 4 hour candle into `n` smaller ones that share its open, high, low and close."""
+    rng = random.Random(f"sample:{instrument}:{bar.time.isoformat()}:{n}")
+    i_high, i_low = rng.sample(range(n - 1), 2) if n > 2 else (0, 0)
+    closes = []
+    for i in range(n):
+        if i == n - 1:
+            closes.append(bar.close)
+        elif i == i_high:
+            closes.append(bar.high)
+        elif i == i_low:
+            closes.append(bar.low)
+        else:
+            closes.append(rng.uniform(bar.low, bar.high))
+    step = timedelta(hours=4) / n
+    out, prev = [], bar.open
+    for i, c in enumerate(closes):
+        out.append(Candle(time=bar.time + step * i, open=prev, high=max(prev, c), low=min(prev, c), close=c,
+                          volume=max(bar.volume // n, 1)))
+        prev = c
+    return out
+
+
+def sonia(start: datetime, now: datetime | None = None) -> list[tuple[str, float]]:
+    """A flat, obviously synthetic SONIA series: (ISO date, annual % rate) for each weekday."""
+    now = now or datetime.now(timezone.utc)
+    out, day = [], start.date()
+    while day <= now.date():
+        if day.weekday() < 5:
+            out.append((day.isoformat(), SONIA_PCT))
+        day += timedelta(days=1)
+    return out
 
 
 def quotes(instruments: list[str], now: datetime | None = None) -> dict[str, Quote]:

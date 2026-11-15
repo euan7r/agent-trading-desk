@@ -17,6 +17,13 @@ HOSTS = {
 }
 
 
+# Daily (and 4 hour) candles are cut at 17:00 New York, the FX market's day boundary. These are OANDA's
+# defaults and what TradingView's OANDA charts use; they are sent on every request so nothing depends on a default.
+DAILY_ALIGNMENT = 17
+ALIGNMENT_TIMEZONE = "America/New_York"
+PRICE_KEYS = {"M": "mid", "B": "bid", "A": "ask"}
+
+
 class OandaError(RuntimeError):
     pass
 
@@ -45,10 +52,12 @@ def parse_pricing(data: dict[str, Any]) -> dict[str, Quote]:
     return quotes
 
 
-def parse_candles(data: dict[str, Any]) -> list[Candle]:
+def parse_candles(data: dict[str, Any], price: str = "M") -> list[Candle]:
+    """Candles of one price component: M (mid), B (bid) or A (ask)."""
+    key = PRICE_KEYS[price]
     out = []
     for c in data.get("candles", []):
-        mid = c["mid"]
+        mid = c[key]
         out.append(
             Candle(
                 time=parse_time(c["time"]),
@@ -84,12 +93,16 @@ class OandaFeed:
         data = self._get(f"/v3/accounts/{self.account_id}/pricing", {"instruments": ",".join(instruments)})
         return parse_pricing(data)
 
-    def get_candles(self, instrument: str, granularity: str = "H1", count: int = 100) -> list[Candle]:
+    def get_candles(self, instrument: str, granularity: str = "H1", count: int = 100, price: str = "M") -> list[Candle]:
+        """Candles of one price component: M (mid, what the agents' features use), B (bid) or A (ask)."""
+        if price not in PRICE_KEYS:
+            raise ValueError("price must be M (mid), B (bid) or A (ask)")
         data = self._get(
             f"/v3/instruments/{instrument}/candles",
-            {"granularity": granularity, "count": count, "price": "M"},
+            {"granularity": granularity, "count": count, "price": price,
+             "dailyAlignment": DAILY_ALIGNMENT, "alignmentTimezone": ALIGNMENT_TIMEZONE},
         )
-        return parse_candles(data)
+        return parse_candles(data, price)
 
     def get_account_summary(self) -> dict[str, Any]:
         return self._get(f"/v3/accounts/{self.account_id}/summary")["account"]
