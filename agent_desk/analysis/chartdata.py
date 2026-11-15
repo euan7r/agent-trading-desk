@@ -2,20 +2,29 @@
 
 Candles, the overlays the agents see (EMA 20/50/200, previous day high and low, swing levels,
 pin bars), the entry, stop and target of each open trade, and entry and exit markers coloured by
-setup. Times are UTC seconds, the format TradingView Lightweight Charts expects.
+setup.
+
+Times are shown in UK time. Lightweight Charts draws whatever timestamp it is given as if it were UTC,
+so every intraday time is shifted by the Europe/London offset in force at that moment. A daily candle
+opens at 17:00 New York (22:00 UK) the evening before; like TradingView, it is labelled with the
+trading day it belongs to, not the evening it opened.
 """
 
 from __future__ import annotations
 
 from bisect import bisect_right
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from agent_desk import features as feat
 from agent_desk.fx import pip_size
 from agent_desk.schemas import Candle
 
 TIMEFRAMES = ("M15", "H1", "H4", "D")
+PRICES = {"B": "bid", "M": "mid", "A": "ask"}
+UK = ZoneInfo("Europe/London")
+NEW_YORK = ZoneInfo("America/New_York")
 EMA_PERIODS = (20, 50, 200)
 SETUP_COLORS = {
     "pin_bar_rejection": "#e6a700",
@@ -34,14 +43,29 @@ def ts(when: datetime | str) -> int:
     return int(when.timestamp())
 
 
+def trading_day(candle_open: datetime):
+    """The trading day a daily candle belongs to: it opens at 17:00 New York the evening before."""
+    return (candle_open.astimezone(NEW_YORK) + timedelta(hours=7)).date()
+
+
+def chart_time(when: datetime, timeframe: str) -> int:
+    """The timestamp to hand the chart so its axis reads in UK time (or, for daily candles, the trading day)."""
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    if timeframe == "D":
+        day = trading_day(when)
+        return int(datetime(day.year, day.month, day.day, tzinfo=timezone.utc).timestamp())
+    return int(when.timestamp() + when.astimezone(UK).utcoffset().total_seconds())
+
+
 def setup_color(setup: str | None) -> str:
     return SETUP_COLORS.get(setup or "none", SETUP_COLORS["none"])
 
 
-def _snap(times: list[int], when: int) -> int | None:
-    """The open time of the candle that contains `when`; None if it is before the first candle."""
+def _snap(times: list[int], shown: list[int], when: int) -> int | None:
+    """The chart time of the candle that contains `when`; None if it is before the first candle."""
     i = bisect_right(times, when)
-    return times[i - 1] if i else None
+    return shown[i - 1] if i else None
 
 
 def chart_payload(
@@ -51,20 +75,27 @@ def chart_payload(
     daily: list[Candle],
     open_trades: list[dict[str, Any]],
     closed_trades: list[dict[str, Any]],
-    sample: bool = False,
+    price: str = "B",
     now: datetime | None = None,
 ) -> dict[str, Any]:
     digits = 3 if pip_size(instrument) == 0.01 else 5
     r = lambda x: round(x, digits)  # noqa: E731
-    candles = sorted(candles, key=lambda c: c.time)
+    ordered, candles, seen = sorted(candles, key=lambda c: c.time), [], None
+    for c in ordered:  # the chart needs strictly increasing times, also across a clock change
+        shown_at = chart_time(c.time, timeframe)
+        if seen is None or shown_at > seen:
+            candles.append(c)
+            seen = shown_at
     done = [c for c in candles if c.complete]
     times = [ts(c.time) for c in candles]
+    shown = [chart_time(c.time, timeframe) for c in candles]
+    at_candle = lambda c: chart_time(c.time, timeframe)  # noqa: E731
 
     closes = [c.close for c in done]
     emas = {}
     for period in EMA_PERIODS:
         values = feat.ema_series(closes, period)
-        emas[str(period)] = [{"time": ts(c.time), "value": r(v)} for c, v in zip(done[period - 1:], values)]
+        emas[str(period)] = [{"time": at_candle(c), "value": r(v)} for c, v in zip(done[period - 1:], values)]
 
     daily_done = [c for c in daily if c.complete]
     prev_day = {"high": r(daily_done[-1].high), "low": r(daily_done[-1].low)} if daily_done else None
@@ -75,7 +106,7 @@ def chart_payload(
         "lows": [{"price": r(s.price), "label": s.label or "L"} for s in swings if s.kind == "low"][-3:],
     }
 
-    pins = [{"time": ts(c.time), "direction": kind} for c in done if (kind := feat.pin_bar(c))]
+    pins = [{"time": at_candle(c), "direction": kind} for c in done if (kind := feat.pin_bar(c))]
 
     trades, markers = [], []
     for t in open_trades:
@@ -88,17 +119,17 @@ def chart_payload(
             "target": r(t["target"]) if t.get("target") else None, "source": t.get("source"),
             "oanda_trade_id": t.get("oanda_trade_id"),
         })
-        at = _snap(times, ts(t["opened_at"])) if t.get("opened_at") else None
+        at = _snap(times, shown, ts(t["opened_at"])) if t.get("opened_at") else None
         if at is not None:
             markers.append(_entry_marker(at, t["side"], t.get("setup"), color))
     for t in closed_trades:
         if t["instrument"] != instrument:
             continue
         color = setup_color(t.get("setup"))
-        at = _snap(times, ts(t["opened_at"]))
+        at = _snap(times, shown, ts(t["opened_at"]))
         if at is not None:
             markers.append(_entry_marker(at, t["side"], t.get("setup"), color))
-        out = _snap(times, ts(t["closed_at"]))
+        out = _snap(times, shown, ts(t["closed_at"]))
         if out is not None:
             r_mult = t.get("r_multiple")
             label = f"exit {r_mult:+.1f}R" if r_mult is not None else "exit"
@@ -110,10 +141,12 @@ def chart_payload(
         "instrument": instrument,
         "timeframe": timeframe,
         "digits": digits,
-        "sample": sample,
-        "updated": (now or datetime.now(timezone.utc)).strftime("%H:%M:%S UTC"),
-        "candles": [{"time": ts(c.time), "open": r(c.open), "high": r(c.high), "low": r(c.low), "close": r(c.close)}
-                    for c in candles],
+        "price": price,
+        "price_name": PRICES.get(price, price),
+        "timezone": "Europe/London",
+        "updated": (now or datetime.now(timezone.utc)).astimezone(UK).strftime("%H:%M:%S UK"),
+        "candles": [{"time": t, "open": r(c.open), "high": r(c.high), "low": r(c.low), "close": r(c.close)}
+                    for t, c in zip(shown, candles)],
         "ema": emas,
         "prev_day": prev_day,
         "swings": levels,

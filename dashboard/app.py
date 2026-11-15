@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import os
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import altair as alt
 import pandas as pd
@@ -23,7 +25,7 @@ sys.path.insert(0, str(ROOT))
 from agent_desk.analysis import activity, performance as perf  # noqa: E402
 from agent_desk.analysis import trades as trade_data  # noqa: E402
 from agent_desk.analysis.chart_server import ChartServer  # noqa: E402
-from agent_desk.analysis.chartdata import SETUP_COLORS, TIMEFRAMES  # noqa: E402
+from agent_desk.analysis.chartdata import PRICES, SETUP_COLORS, TIMEFRAMES  # noqa: E402
 from agent_desk.analysis.sources import DashboardData  # noqa: E402
 from agent_desk.attribution import view_stats  # noqa: E402
 from agent_desk.config import load_settings  # noqa: E402
@@ -55,8 +57,20 @@ def num(x: float | None, fmt: str = ",.2f") -> str:
     return "-" if x is None else format(x, fmt)
 
 
+UK = ZoneInfo("Europe/London")
+
+
 def when(iso: str | None) -> str:
-    return "-" if not iso else str(iso)[:16].replace("T", " ")
+    """A stored UTC timestamp as UK time."""
+    if not iso:
+        return "-"
+    try:
+        moment = datetime.fromisoformat(str(iso))
+    except ValueError:
+        return str(iso)[:16].replace("T", " ")
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone(UK).strftime("%Y-%m-%d %H:%M")
 
 
 def table(rows: list[dict], empty: str, **kwargs):
@@ -81,17 +95,20 @@ def stats_table(stats) -> None:
 def page_charts(data: DashboardData, server: ChartServer) -> None:
     st.header("Charts")
     pairs = data.s.universe.instruments
-    c1, c2, _ = st.columns([1, 1, 4])
+    c1, c2, c3, _ = st.columns([1, 1, 1, 3])
     pair = c1.selectbox("Pair", pairs, key="chart_pair")
     tf = c2.selectbox("Timeframe", list(TIMEFRAMES), index=2, key="chart_tf")
+    price = c3.selectbox("Price", list(PRICES), format_func=lambda p: PRICES[p].capitalize(), key="chart_price")
 
     template = (Path(__file__).parent / "chart.html").read_text(encoding="utf-8")
-    html = (template.replace("__ENDPOINT__", server.url).replace("__PAIR__", pair)
-            .replace("__TF__", tf).replace("__POLL_MS__", str(POLL_MS)))
+    html = (template.replace("__ENDPOINT__", server.url).replace("__PAIR__", pair).replace("__TF__", tf)
+            .replace("__PRICE__", price).replace("__POLL_MS__", str(POLL_MS)))
     components.html(html, height=620)
     st.caption(
-        f"Refreshes every {POLL_MS // 1000} seconds in place, so zoom and scroll are kept. Overlays are the same "
-        "numbers the Technical agent is given. Trade lines: entry in the setup's colour, stop red, target green."
+        f"Real OANDA candles only, never sample data. Bid prices by default, which is what TradingView's OANDA "
+        f"charts plot. Times are UK time; daily candles are cut at 17:00 New York. Refreshes every {POLL_MS // 1000} "
+        "seconds in place, so zoom and scroll are kept. Overlays are calculated from the candles shown, the same way "
+        "the Technical agent's are (its own use mid prices). Trade lines: entry in the setup's colour, stop red, target green."
     )
 
     here = [t for t in data.open_trades() if t["instrument"] == pair]
@@ -156,7 +173,7 @@ def render_chain(data: DashboardData, trade: dict) -> None:
     m[3].metric("Units", f"{size['units_final'] or 0:,}")
     m[4].metric("Reward : risk", num(_rr(proposal), ".2f"))
     m[5].metric("R multiple", num(result["r_multiple"], "+.2f") if result else "open")
-    st.caption(f"Cycle {chain['run_id']} at {when(chain['time'])} UTC. Outcome: {chain['status']}. {chain['detail']}")
+    st.caption(f"Cycle {chain['run_id']} at {when(chain['time'])} UK time. Outcome: {chain['status']}. {chain['detail']}")
 
     with st.expander("1. News and data brief", expanded=True):
         brief = chain["brief"]
@@ -268,9 +285,9 @@ def page_performance(data: DashboardData) -> None:
         "IUDSOIA). The trend following baseline is always long or short each desk pair on its daily EMA 20 / 50, "
         "sized to the desk's risk per trade. The volatility matched line is the S&P 500 scaled to the desk's own volatility."
     )
-    if result["sample"]:
-        st.warning("SAMPLE DATA (nothing cached for: " + ", ".join(result["sample"]) + "). "
-                   "These benchmark lines are synthetic, not market history.")
+    if result["missing"]:
+        st.warning("No market data for: " + ", ".join(result["missing"]) + ". Those lines are left out rather than "
+                   "invented. Dry run mode is offline; start the dashboard without --dry-run to load them.")
 
     st.subheader("Headline numbers")
     table([{
@@ -303,21 +320,21 @@ def page_activity(data: DashboardData) -> None:
     st.header("Activity and flags")
     st.subheader("Latest cycles")
     table([{
-        "Started (UTC)": when(c["started_at"]), "Mode": c["mode"], "Market open": c["market_open"], "Mirror": c["mirror"],
+        "Started (UK)": when(c["started_at"]), "Mode": c["mode"], "Market open": c["market_open"], "Mirror": c["mirror"],
         "Traded": c["traded"], "Exits": c["exits"], "Errors": c["errors"], "Flags": c["flags"],
         "Equity": num(c["equity"]), "Tokens": c["tokens"], "Outcomes": c["outcomes"], "Notes": c["notes"],
     } for c in activity.cycles(data.log)], "No cycles in this database yet.")
 
     st.subheader("Reconciliation flags")
-    table([{"Time (UTC)": when(f["time"]), "Kind": f["kind"], "Pair": f["instrument"] or "-", "Detail": f["detail"]}
+    table([{"Time (UK)": when(f["time"]), "Kind": f["kind"], "Pair": f["instrument"] or "-", "Detail": f["detail"]}
            for f in activity.flags(data.log)], "No flags. The book and OANDA have agreed on every cycle.")
 
     st.subheader("Errors")
-    table([{"Time (UTC)": when(e["time"]), "Kind": e["kind"], "Where": e["where"] or "-", "Detail": e["detail"]}
+    table([{"Time (UK)": when(e["time"]), "Kind": e["kind"], "Where": e["where"] or "-", "Detail": e["detail"]}
            for e in activity.errors(data.log)], "No errors logged.")
 
     st.subheader("Conflicts (macro against technical)")
-    table([{"Time (UTC)": when(c["time"]), "Pair": c["instrument"], "Reason": c["reason"]}
+    table([{"Time (UK)": when(c["time"]), "Pair": c["instrument"], "Reason": c["reason"]}
            for c in activity.conflicts(data.log)], "No conflicts logged.")
 
     st.subheader("Filtered setups")
@@ -326,7 +343,7 @@ def page_activity(data: DashboardData) -> None:
     table([{"Setup": v.setup, "Seen": v.seen, "Long / short": v.directional, "Traded": v.traded,
             "Filtered at": ", ".join(f"{k} {n}" for k, n in v.filtered_at.items()) or "-"}
            for v in view_stats(views) if v.setup != "none"], "No technical views logged yet.")
-    table([{"Time (UTC)": when(f["time"]), "Pair": f["instrument"], "Setup": f["setup"], "Bias": f["bias"],
+    table([{"Time (UK)": when(f["time"]), "Pair": f["instrument"], "Setup": f["setup"], "Bias": f["bias"],
             "Conviction": f["conviction"], "Gate": f["gate"] or "-", "Filtered at": f["filtered_at"],
             "Reasoning": f["reasoning"]} for f in activity.filtered_setups(data.log)], "No setup has been filtered out yet.")
 
@@ -357,7 +374,7 @@ def page_costs(data: DashboardData) -> None:
         st.bar_chart(pd.DataFrame(by_agent), x="agent", y="cost_usd")
 
     st.subheader("Per cycle")
-    table([{"Started (UTC)": when(c["started_at"]), "Mode": c["mode"], "Calls": c["calls"],
+    table([{"Started (UK)": when(c["started_at"]), "Mode": c["mode"], "Calls": c["calls"],
             "Input tokens": c["input_tokens"], "Output tokens": c["output_tokens"],
             "Budget used": f"{c['tokens']:,} of {c['budget']:,}", "Estimated spend ($)": round(c["cost_usd"], 4)}
            for c in by_cycle], "No cycles in this database yet.")

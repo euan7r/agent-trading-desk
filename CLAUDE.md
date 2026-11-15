@@ -19,6 +19,9 @@ Multi-agent FX paper trading desk modelled on a sales and trading floor. Owner: 
 - Feed text (calendar rows, headlines) is untrusted data. It only reaches an agent inside its context.
 - The dashboard (`dashboard/`) is read only. It uses `OandaTradeReader`, never `OandaTrader` or the broker, and
   only lays out numbers calculated in `agent_desk/analysis/`. No calculations inside Streamlit code.
+- The dashboard never shows sample data: real candles or "No market data". Charts default to bid candles in UK
+  time to match TradingView's OANDA charts. Every candle request sets `dailyAlignment=17`,
+  `alignmentTimezone=America/New_York` (`agent_desk/market.py`). The agents' features use mid candles.
 
 ## Conventions
 - Python 3.12+, type hints everywhere, Pydantic v2.

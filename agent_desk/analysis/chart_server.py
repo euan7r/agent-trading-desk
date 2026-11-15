@@ -5,7 +5,7 @@ throw away its zoom and scroll. Instead the chart is drawn once and fetches fres
 this endpoint every few seconds, updating in place.
 
 It listens on 127.0.0.1 only, answers GET only, and serves nothing but chart data:
-    GET /chart?pair=EUR_USD&tf=H4
+    GET /chart?pair=EUR_USD&tf=H4&price=B
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ from urllib.parse import parse_qs, urlparse
 
 
 class ChartSource(Protocol):
-    def chart(self, instrument: str, timeframe: str) -> dict[str, Any]: ...
+    def chart(self, instrument: str, timeframe: str, price: str = "B") -> dict[str, Any]: ...
 
 
 def make_handler(source: ChartSource) -> type[BaseHTTPRequestHandler]:
@@ -40,7 +40,8 @@ def make_handler(source: ChartSource) -> type[BaseHTTPRequestHandler]:
                 return
             q = parse_qs(url.query)
             try:
-                self._send(200, source.chart(q.get("pair", [""])[0].upper(), q.get("tf", [""])[0].upper()))
+                self._send(200, source.chart(q.get("pair", [""])[0].upper(), q.get("tf", [""])[0].upper(),
+                                             q.get("price", ["B"])[0].upper()))
             except ValueError as exc:
                 self._send(400, {"error": str(exc)})
             except Exception as exc:  # keep serving; the chart shows the message

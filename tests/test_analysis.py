@@ -348,28 +348,29 @@ def test_chart_payload_has_candles_overlays_trade_lines_and_markers():
                "closed_at": closed_at.isoformat(), "r_multiple": 2.04},
               {"instrument": "EUR_USD", "side": "long", "setup": "macro_only", "r_multiple": None,
                "opened_at": (candles[0].time - timedelta(days=30)).isoformat(), "closed_at": (candles[0].time - timedelta(days=29)).isoformat()}]
-    p = chartdata.chart_payload("EUR_USD", "H4", candles, days, open_trades, closed, sample=True)
+    p = chartdata.chart_payload("EUR_USD", "H4", candles, days, open_trades, closed, price="B")
 
     assert json.loads(json.dumps(p)) == p  # plain JSON
-    assert (p["instrument"], p["timeframe"], p["digits"], p["sample"]) == ("EUR_USD", "H4", 5, True)
-    assert len(p["candles"]) == 262 and p["candles"][0]["time"] == chartdata.ts(candles[0].time)
+    assert (p["instrument"], p["timeframe"], p["digits"], p["price"], p["price_name"]) == ("EUR_USD", "H4", 5, "B", "bid")
+    assert "sample" not in p and p["timezone"] == "Europe/London" and p["updated"].endswith("UK")
+    assert len(p["candles"]) == 262 and p["candles"][0]["time"] == chartdata.chart_time(candles[0].time, "H4")
     assert [c["time"] for c in p["candles"]] == sorted(c["time"] for c in p["candles"])
 
     # EMAs use completed candles only and line up with the candle they belong to
     assert {k: len(v) for k, v in p["ema"].items()} == {"20": 261 - 19, "50": 261 - 49, "200": 261 - 199}
-    assert p["ema"]["20"][0]["time"] == chartdata.ts(candles[19].time) and p["ema"]["200"][-1]["time"] == chartdata.ts(candles[260].time)
+    assert p["ema"]["20"][0]["time"] == chartdata.chart_time(candles[19].time, "H4") and p["ema"]["200"][-1]["time"] == chartdata.chart_time(candles[260].time, "H4")
     assert p["prev_day"] == {"high": 1.094, "low": 1.076}
     assert 1 <= len(p["swings"]["highs"]) <= 3 and 1 <= len(p["swings"]["lows"]) <= 3 and p["swings"]["highs"][-1]["label"] in {"HH", "LH"}
-    assert p["pins"][-1] == {"time": chartdata.ts(candles[260].time), "direction": "bullish"}
+    assert p["pins"][-1] == {"time": chartdata.chart_time(candles[260].time, "H4"), "direction": "bullish"}
 
     # only this pair's open trade, with its lines and its setup colour
     assert p["trades"] == [{"side": "long", "units": 46_000, "setup": "pin_bar_rejection", "color": "#e6a700",
                             "entry": 1.07181, "stop": 1.06371, "target": 1.08914, "source": "OANDA", "oanda_trade_id": "101"}]
     # markers: closed trade entry and exit snapped to their candles, open trade entry; the trade before the chart is skipped
     assert [(m["time"], m["shape"], m["color"], m["text"]) for m in p["markers"]] == [
-        (chartdata.ts(candles[100].time), "arrowDown", "#a855f7", "short fakeout"),
-        (chartdata.ts(candles[140].time), "circle", "#a855f7", "exit +2.0R"),
-        (chartdata.ts(candles[250].time), "arrowUp", "#e6a700", "long pin_bar_rejection"),
+        (chartdata.chart_time(candles[100].time, "H4"), "arrowDown", "#a855f7", "short fakeout"),
+        (chartdata.chart_time(candles[140].time, "H4"), "circle", "#a855f7", "exit +2.0R"),
+        (chartdata.chart_time(candles[250].time, "H4"), "arrowUp", "#e6a700", "long pin_bar_rejection"),
     ]
     assert set(chartdata.SETUP_COLORS) == {"pin_bar_rejection", "fakeout", "trend_continuation", "macro_only", "none"}
 
@@ -389,8 +390,8 @@ class CountingFeed:
     def __init__(self):
         self.calls = []
 
-    def get_candles(self, instrument, granularity="H1", count=100):
-        self.calls.append((instrument, granularity, count))
+    def get_candles(self, instrument, granularity="H1", count=100, price="M"):
+        self.calls.append((instrument, granularity, count, price))
         if instrument == "BROKEN":
             raise ConnectionError("down")
         return sample.candles(instrument, granularity, count, h.NOW)
@@ -425,29 +426,54 @@ def test_live_fetches_are_cached_with_a_time_to_live(tmp_path):
 
     assert data.candles("BROKEN", "H1", 10) == [] and "OANDA candles" in data.problems  # a failure is shown, not raised
     assert data.oanda_open_trades() is None                                              # no reader: nothing to ask
-    assert not data.sample_used
+    assert not data.missing
+
+    # the chart asks for bid candles by default and each price side is cached separately
+    feed.calls.clear()
+    assert data.chart("EUR_USD", "H4")["price"] == "B" and data.chart("EUR_USD", "H4", "A")["price_name"] == "ask"
+    assert {c[3] for c in feed.calls} == {"B", "A"} and ("EUR_USD", "H4", 300, "B") in feed.calls
 
 
-def test_offline_replays_the_cache_and_falls_back_to_labelled_sample_data(tmp_path):
+def test_offline_replays_real_cached_candles_and_never_invents_any(tmp_path):
     log = EventLog(tmp_path / "dry.db")
     cached = [c.model_dump(mode="json") for c in sample.candles("EUR_USD", "D", 250, h.NOW)][:7]
-    log.cache_put("candles:EUR_USD:D:250", cached)  # what a real cycle left behind
+    log.cache_put("candles:EUR_USD:D:250", cached)  # stands in for what a real cycle left behind (mid prices)
     data = sources.DashboardData(Settings(), log, DataCache(log, offline=True), dry_run=True,
                                  fetch_url=lambda url: pytest.fail("offline mode touched the network"))
-    assert len(data.candles("EUR_USD", "D", 250)) == 7 and not data.sample_used
-    assert len(data.candles("EUR_USD", "M15", 300)) == 300 and data.sample_used == {"EUR_USD M15"}
-    assert data.sonia(date(2026, 11, 10))[0][1] == sample.SONIA_PCT and "SONIA" in data.sample_used
+    assert len(data.candles("EUR_USD", "D", 250)) == 7 and not data.missing
+    assert data.candles("EUR_USD", "M15", 300) == [] and data.missing == {"EUR_USD M15 mid"}  # nothing cached: nothing shown
+    assert data.sonia(date(2026, 11, 10)) == [] and "SONIA" in data.missing
 
-    chart = data.chart("EUR_USD", "M15")
-    assert chart["sample"] is True and len(chart["candles"]) == 300
-    with pytest.raises(ValueError):
-        data.chart("AUD_USD", "H4")
-    with pytest.raises(ValueError):
-        data.chart("EUR_USD", "W")
+    # the chart: no bid candles cached, so no candles at all and a reason, never sample data
+    chart = data.chart("EUR_USD", "D")
+    assert chart["candles"] == [] and chart["ema"] == {"20": [], "50": [], "200": []} and chart["price"] == "B"
+    assert "no real candles are cached" in chart["no_data_reason"] and "sample" not in chart
+    assert len(data.chart("EUR_USD", "D", "M")["candles"]) == 7 and "no_data_reason" not in data.chart("EUR_USD", "D", "M")
+
+    log.cache_put("candles:EUR_USD:H4:300:B", [c.model_dump(mode="json") for c in sample.candles("EUR_USD", "H4", 40, h.NOW)])
+    assert len(data.chart("EUR_USD", "H4")["candles"]) == 40  # bid candles a live dashboard session cached
+    for bad in (("AUD_USD", "H4", "B"), ("EUR_USD", "W", "B"), ("EUR_USD", "H4", "X")):
+        with pytest.raises(ValueError):
+            data.chart(*bad)
+
+
+def test_live_chart_with_no_candles_says_why(tmp_path):
+    log = EventLog(tmp_path / "desk.db")
+
+    class DownFeed:
+        def get_candles(self, instrument, granularity="H1", count=100, price="M"):
+            raise ConnectionError("OANDA unreachable")
+
+    data = sources.DashboardData(Settings(), log, DataCache(log), feed=DownFeed())
+    chart = data.chart("EUR_USD", "H1")
+    assert chart["candles"] == [] and "ConnectionError" in chart["no_data_reason"]
 
 
 def test_performance_bundle_offline(tmp_path):
     log = EventLog(tmp_path / "dry.db")
+    for name in ["EUR_USD", "GBP_USD", "USD_JPY", "GBP_JPY", "SPX500_USD"]:  # as if a live session had cached them
+        log.cache_put(f"candles:{name}:D:250", [c.model_dump(mode="json") for c in sample.candles(name, "D", 250, h.NOW)])
+    log.cache_put("boe:IUDSOIA:2026-09-01", sample.sonia(datetime(2026, 9, 1, tzinfo=timezone.utc), h.NOW))
     for i, eq in enumerate([100_000, 100_400, 100_100, 100_900, 101_200]):
         log._exec("INSERT INTO equity (ts, balance, unrealised, equity) VALUES (?, ?, 0, ?)",
                   ((h.NOW - timedelta(days=4 - i)).isoformat(), eq, eq))
@@ -462,10 +488,13 @@ def test_performance_bundle_offline(tmp_path):
     assert perf.volatility(matched) == pytest.approx(perf.volatility(s["Desk"]))
     rows = {r["name"]: r for r in result["summary"]}
     assert rows["Desk"]["sharpe"] is not None and rows["Desk"]["max_drawdown"] == pytest.approx(100_100 / 100_400 - 1)
-    assert rows["S&P 500"]["corr_to_market"] is None and "SPX500_USD D" in result["sample"]
+    assert rows["S&P 500"]["corr_to_market"] is None and result["missing"] == []
 
+    # nothing cached: the benchmark lines are left out, not made up
     empty = sources.DashboardData(Settings(), EventLog(":memory:"), DataCache(EventLog(":memory:"), offline=True), dry_run=True)
-    assert empty.performance(30, today=h.NOW.date())["series"]["Desk"] == []
+    nothing = empty.performance(30, today=h.NOW.date())
+    assert all(s == [] for s in nothing["series"].values()) and nothing["summary"] == []
+    assert "SONIA" in nothing["missing"] and "SPX500_USD D mid" in nothing["missing"]
 
 
 def test_sample_intraday_bars_tile_their_four_hour_candle():
@@ -495,7 +524,8 @@ def test_dashboard_code_cannot_place_orders():
     for path in files:
         if path.is_file():
             text = path.read_text(encoding="utf-8")
-            for banned in ("OandaTrader", "place_market_order", "PaperBroker", ".post(", "requests.post", 'method: "POST"'):
+            for banned in ("OandaTrader", "place_market_order", "PaperBroker", ".post(", "requests.post", 'method: "POST"',
+                           "data import sample", "sample.candles", "sample.sonia"):  # and never sample market data
                 assert banned not in text, f"{path.name} mentions {banned}"
     assert "OandaTradeReader" in inspect.getsource(sources.DashboardData.open)
 
@@ -504,12 +534,13 @@ def test_dashboard_code_cannot_place_orders():
 
 
 class StubSource:
-    def chart(self, instrument, timeframe):
+    def chart(self, instrument, timeframe, price="B"):
         if instrument != "EUR_USD":
             raise ValueError(f"{instrument} is not in the desk universe")
         if timeframe == "D":
             raise RuntimeError("boom")
-        return {"instrument": instrument, "timeframe": timeframe, "candles": [{"time": 1, "open": 1, "high": 1, "low": 1, "close": 1}]}
+        return {"instrument": instrument, "timeframe": timeframe, "price": price,
+                "candles": [{"time": 1, "open": 1, "high": 1, "low": 1, "close": 1}]}
 
 
 def test_chart_endpoint_serves_json_on_localhost_only():
@@ -520,6 +551,9 @@ def test_chart_endpoint_serves_json_on_localhost_only():
             body = json.loads(resp.read())
             assert resp.headers["Access-Control-Allow-Origin"] == "*" and resp.headers["Cache-Control"] == "no-store"
         assert body["instrument"] == "EUR_USD" and body["timeframe"] == "H4" and len(body["candles"]) == 1
+        assert body["price"] == "B"  # bid unless asked otherwise
+        with urllib.request.urlopen(f"{server.url}/chart?pair=EUR_USD&tf=H4&price=m", timeout=5) as resp:
+            assert json.loads(resp.read())["price"] == "M"
 
         for path, status in (("/chart?pair=AUD_USD&tf=H4", 400), ("/chart?pair=EUR_USD&tf=D", 500), ("/other", 404)):
             with pytest.raises(urllib.error.HTTPError) as err:
@@ -530,3 +564,164 @@ def test_chart_endpoint_serves_json_on_localhost_only():
         assert err.value.code == 501
     finally:
         server.stop()
+
+
+# ---------------------------------------------------------------- UK time on the chart
+
+
+def test_chart_times_read_as_uk_time_and_daily_candles_as_their_trading_day():
+    utc = timezone.utc
+    summer, winter = datetime(2026, 7, 15, 13, 0, tzinfo=utc), datetime(2026, 11, 13, 14, 0, tzinfo=utc)
+    assert chartdata.chart_time(summer, "H1") == chartdata.ts(summer) + 3600  # 13:00 UTC is 14:00 in London in July
+    assert chartdata.chart_time(winter, "H4") == chartdata.ts(winter)         # GMT: no shift
+    assert chartdata.chart_time(datetime(2026, 11, 13, 14, 0), "H4") == chartdata.ts(winter)  # naive means UTC
+
+    # a daily candle opens at 17:00 New York: Sunday 22:00 UK is Monday's candle
+    sunday_open = datetime(2026, 11, 8, 22, 0, tzinfo=utc)
+    assert chartdata.trading_day(sunday_open) == date(2026, 11, 9)
+    assert chartdata.chart_time(sunday_open, "D") == chartdata.ts(datetime(2026, 11, 9, tzinfo=utc))
+    # in summer New York 17:00 is 21:00 UTC; still the next day's candle
+    assert chartdata.trading_day(datetime(2026, 7, 14, 21, 0, tzinfo=utc)) == date(2026, 7, 15)
+
+
+def test_chart_payload_never_repeats_a_time_across_the_clock_change():
+    # one hour candles through 25 Oct 2026 01:00 UTC, when UK clocks go back: 01:00 BST and 01:00 GMT collide
+    start = datetime(2026, 10, 24, 22, 0, tzinfo=timezone.utc)
+    hourly = [Candle(time=start + timedelta(hours=i), open=1.1, high=1.101, low=1.099, close=1.1) for i in range(8)]
+    shown = [c["time"] for c in chartdata.chart_payload("EUR_USD", "H1", hourly, [], [], [])["candles"]]
+    assert shown == sorted(set(shown)) and len(shown) == 7
+
+
+# ---------------------------------------------------------------- candle requests and the verifier
+
+
+def test_candle_requests_set_price_and_alignment_explicitly():
+    from agent_desk.market import OandaFeed, parse_candles
+    from tests.test_oanda_trading import FakeSession, Resp
+
+    raw = {"candles": [{"complete": True, "volume": 5, "time": "2026-11-13T18:00:00.000000000Z",
+                        "bid": {"o": "1.10271", "h": "1.10338", "l": "1.10188", "c": "1.10205"},
+                        "mid": {"o": "1.10278", "h": "1.10345", "l": "1.10195", "c": "1.10212"},
+                        "ask": {"o": "1.10285", "h": "1.10352", "l": "1.10202", "c": "1.10219"}}]}
+    assert parse_candles(raw, "B")[0].close == 1.10205 and parse_candles(raw)[0].close == 1.10212
+    assert parse_candles(raw, "A")[0].open == 1.10285
+
+    session = FakeSession([Resp(200, raw), Resp(200, raw)])
+    feed = OandaFeed("token", "acct", "practice", session=session)
+    assert feed.get_candles("EUR_USD", "H4", 5)[0].close == 1.10212            # the engine's call: mid
+    assert feed.get_candles("EUR_USD", "D", 5, price="B")[0].close == 1.10205  # the chart's call: bid
+    engine, chart = (c["params"] for c in session.calls)
+    assert engine == {"granularity": "H4", "count": 5, "price": "M", "dailyAlignment": 17,
+                      "alignmentTimezone": "America/New_York"}
+    assert chart == {**engine, "granularity": "D", "price": "B"}
+    with pytest.raises(ValueError):
+        feed.get_candles("EUR_USD", "H1", 5, price="BA")
+
+
+def hours(n, start=datetime(2026, 11, 9, 22, 0, tzinfo=timezone.utc), step=1):
+    """n candles `step` hours apart on a rising path."""
+    out, price = [], 1.1000
+    for i in range(n):
+        nxt = price + 0.0003 * (1 if i % 3 else -1)
+        out.append(Candle(time=start + timedelta(hours=step * i), open=price, high=max(price, nxt) + 0.0002,
+                          low=min(price, nxt) - 0.0001, close=nxt))
+        price = nxt
+    return out
+
+
+def rollup(candles, size):
+    out = []
+    for i in range(0, len(candles) - size + 1, size):
+        part = candles[i:i + size]
+        out.append(Candle(time=part[0].time, open=part[0].open, high=max(c.high for c in part),
+                          low=min(c.low for c in part), close=part[-1].close))
+    return out
+
+
+def test_consistent_candles_pass_the_aggregation_check():
+    from agent_desk.analysis import verify
+
+    h1 = hours(48)
+    h4, d = rollup(h1, 4), rollup(rollup(h1, 4), 6)
+    assert verify.check_aggregation("EUR_USD", "H4", h4, "H1", h1) == (12, [])
+    assert verify.check_aggregation("EUR_USD", "D", d, "H4", h4) == (2, [])
+    assert verify.check_aggregation("EUR_USD", "H4", h4, "H1", []) == (0, [])
+
+
+def test_mismatches_are_reported_field_by_field():
+    from agent_desk.analysis import verify
+
+    h1 = hours(16)
+    h4 = rollup(h1, 4)
+    h4[1] = h4[1].model_copy(update={"high": h4[1].high + 0.0005, "close": h4[1].close - 0.0002})
+    checked, found = verify.check_aggregation("EUR_USD", "H4", h4, "H1", h1)
+    assert checked == 4 and [(m.field, m.pieces) for m in found] == [("high", 4), ("close", 4)]
+    assert "Tue 10 Nov 2026 02:00" in str(found[0]) and "high is" in str(found[0]) and "4 H1 candles inside" in str(found[0])
+
+    # a misaligned larger candle (cut at the wrong hour) is caught as well
+    shifted = [c.model_copy(update={"time": c.time + timedelta(hours=1)}) for c in h4]
+    assert verify.check_aggregation("EUR_USD", "H4", shifted, "H1", h1)[1]
+
+
+def test_check_skips_what_it_cannot_judge():
+    from agent_desk.analysis import verify
+
+    h1 = hours(16)
+    h4 = rollup(h1, 4)
+    assert verify.check_aggregation("EUR_USD", "H4", h4, "H1", h1[5:])[0] == 2  # only candles the 1 hour data fully covers are checked
+    forming = h4[:-1] + [h4[-1].model_copy(update={"complete": False})]
+    assert verify.check_aggregation("EUR_USD", "H4", forming, "H1", h1)[0] == 3
+    piece_forming = h1[:-1] + [h1[-1].model_copy(update={"complete": False})]
+    assert verify.check_aggregation("EUR_USD", "H4", h4, "H1", piece_forming)[0] == 3
+    gap = [c for c in h1 if not (h4[2].time <= c.time < h4[3].time)]  # an H4 candle with nothing inside it
+    checked, found = verify.check_aggregation("EUR_USD", "H4", h4, "H1", gap)
+    assert checked == 4 and len(found) == 1 and found[0].pieces == 0 and "no H1 candles inside" in str(found[0])
+
+
+def test_rows_are_in_uk_time_with_the_trading_day_for_daily_candles():
+    from agent_desk.analysis import verify
+
+    daily_candle = Candle(time=datetime(2026, 11, 8, 22, 0, tzinfo=timezone.utc), open=1.11381, high=1.12243, low=1.11346, close=1.12231)
+    row = verify.rows("EUR_USD", "D", [daily_candle])[0]
+    assert row == {"opened_uk": "Sun 08 Nov 2026 22:00", "trading_day": "Mon 09 Nov", "open": "1.11381", "high": "1.12243",
+                   "low": "1.11346", "close": "1.12231", "complete": True}
+    summer = Candle(time=datetime(2026, 7, 15, 13, 0, tzinfo=timezone.utc), open=158.33, high=158.521, low=157.662, close=157.9)
+    row = verify.rows("USD_JPY", "H1", [summer])[0]
+    assert (row["opened_uk"], row["trading_day"], row["open"], row["close"]) == ("Wed 15 Jul 2026 14:00", "", "158.330", "157.900")
+    assert len(verify.rows("EUR_USD", "H1", hours(12))) == 5
+
+
+def test_verify_script_prints_candles_and_reports_mismatches():
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parent.parent / "scripts" / "verify_chart_data.py"
+    spec = importlib.util.spec_from_file_location("verify_chart_data", path)
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+
+    h1 = hours(96)
+    data = {"H1": h1, "H4": rollup(h1, 4), "D": rollup(rollup(h1, 4), 6)}
+
+    class Feed:
+        def __init__(self, broken=False):
+            self.broken, self.calls = broken, []
+
+        def get_candles(self, instrument, granularity, count, price="M"):
+            self.calls.append((instrument, granularity, price))
+            candles = list(data[granularity])
+            if self.broken and granularity == "D":
+                candles[0] = candles[0].model_copy(update={"low": candles[0].low - 0.001})
+            return candles
+
+    lines, feed = [], Feed()
+    assert script.run(feed, out=lines.append) == 0
+    text = "\n".join(lines)
+    assert {c[2] for c in feed.calls} == {"B"} and {c[0] for c in feed.calls} == {"EUR_USD", "GBP_USD", "USD_JPY"}
+    for expected in ("bid prices, times in UK time", "EUR_USD  (bid)", "USD_JPY  (bid)", "Daily candles, last 5", "4 hour candles, last 5",
+                     "1 hour candles, last 5", "Opened (UK)", "all match.", "are consistent across timeframes"):
+        assert expected in text, expected
+
+    lines = []
+    assert script.run(Feed(broken=True), price="M", pairs=["EUR_USD"], out=lines.append) == 1
+    assert "MISMATCHES (1):" in "\n".join(lines) and "low is" in "\n".join(lines) and "EUR_USD  (mid)" in "\n".join(lines)

@@ -2,7 +2,8 @@
 
 Every fetch goes through the SQLite cache with a short time to live, so a page that redraws
 every few seconds does not hammer OANDA or the Bank of England. In dry run mode nothing touches
-the network: cached copies are replayed and anything never cached falls back to labelled sample data.
+the network: cached copies of real data are replayed, and anything never cached is simply missing.
+The dashboard never shows synthetic sample data: with no real candles it says "No market data".
 
 Read only by construction: the only OANDA client used here is `OandaTradeReader`, which has no
 method that sends an order.
@@ -16,9 +17,8 @@ from typing import Any
 
 from agent_desk.analysis import performance as perf
 from agent_desk.analysis import trades as trade_data
-from agent_desk.analysis.chartdata import TIMEFRAMES, chart_payload
+from agent_desk.analysis.chartdata import PRICES, TIMEFRAMES, chart_payload
 from agent_desk.config import Settings
-from agent_desk.data import sample
 from agent_desk.data.cache import DataCache, OfflineMiss, http_get
 from agent_desk.fx import conversion_pairs, quote_to_account_rate
 from agent_desk.oanda_trading import OandaTrade, OandaTradeReader
@@ -71,7 +71,7 @@ class DashboardData:
         self.reader = reader
         self.dry_run = dry_run
         self._fetch_url = fetch_url
-        self.sample_used: set[str] = set()
+        self.missing: set[str] = set()      # real data that could not be had (offline and never cached)
         self.problems: dict[str, str] = {}  # source → last failure, shown on the page
 
     @classmethod
@@ -92,21 +92,30 @@ class DashboardData:
 
     # ------------------------------------------------------------ market data
 
-    def candles(self, instrument: str, granularity: str, count: int, ttl: timedelta = LIVE_TTL) -> list[Candle]:
-        def key(n: int) -> str:
-            return f"candles:{instrument}:{granularity}:{n}"
+    def candles(
+        self, instrument: str, granularity: str, count: int, ttl: timedelta = LIVE_TTL, price: str = "M"
+    ) -> list[Candle]:
+        """Real OANDA candles of one price side (M mid, B bid, A ask), or an empty list. Never sample data."""
+        if price not in PRICES:
+            raise ValueError("price must be B (bid), M (mid) or A (ask)")
+
+        def key(n: int) -> str:  # mid keeps the key the trading cycle writes, so its cached candles can be replayed
+            return f"candles:{instrument}:{granularity}:{n}" + ("" if price == "M" else f":{price}")
 
         def fetch() -> list[dict[str, Any]]:
-            return [c.model_dump(mode="json") for c in self.feed.get_candles(instrument, granularity, count)]
+            return [c.model_dump(mode="json") for c in self.feed.get_candles(instrument, granularity, count, price=price)]
 
+        label = f"{instrument} {granularity} {PRICES[price]}"
         if self.cache.offline:
             for n in dict.fromkeys((count, *ENGINE_BARS)):
                 try:
-                    return [Candle.model_validate(c) for c in self.cache.get(key(n), fetch)]
+                    found = [Candle.model_validate(c) for c in self.cache.get(key(n), fetch)]
+                    self.missing.discard(label)
+                    return found
                 except OfflineMiss:
                     continue
-            self.sample_used.add(f"{instrument} {granularity}")
-            return sample.candles(instrument, granularity, count)
+            self.missing.add(label)
+            return []
         try:
             raw = self.cache.get(key(count), fetch, ttl=ttl, stale_ok=True)
             self.problems.pop("OANDA candles", None)
@@ -133,17 +142,26 @@ class DashboardData:
     def open_trades(self) -> list[dict[str, Any]]:
         return trade_data.open_trades(self.log, self.oanda_open_trades())
 
-    def chart(self, instrument: str, timeframe: str) -> dict[str, Any]:
+    def chart(self, instrument: str, timeframe: str, price: str = "B") -> dict[str, Any]:
+        """Chart data from real candles only. Bid by default, which is what TradingView's OANDA charts plot."""
         if instrument not in self.s.universe.instruments:
             raise ValueError(f"{instrument} is not in the desk universe")
         if timeframe not in TIMEFRAMES:
             raise ValueError(f"timeframe must be one of {', '.join(TIMEFRAMES)}")
-        candles = self.candles(instrument, timeframe, CHART_BARS[timeframe])
-        daily = candles if timeframe == "D" else self.candles(instrument, "D", CHART_BARS["D"], DAILY_TTL)
-        return chart_payload(
-            instrument, timeframe, candles, daily, self.open_trades(), self.log.closed_trades(),
-            sample=any(k.startswith(instrument) for k in self.sample_used),
+        if price not in PRICES:
+            raise ValueError("price must be B (bid), M (mid) or A (ask)")
+        candles = self.candles(instrument, timeframe, CHART_BARS[timeframe], price=price)
+        daily = candles if timeframe == "D" else self.candles(instrument, "D", CHART_BARS["D"], DAILY_TTL, price=price)
+        payload = chart_payload(
+            instrument, timeframe, candles, daily, self.open_trades(), self.log.closed_trades(), price=price,
         )
+        if not candles:
+            why = self.problems.get("OANDA candles")
+            if why is None and self.cache.offline:
+                why = ("Dry run mode is offline and no real candles are cached for this chart. "
+                       "Start the dashboard without --dry-run to load them from OANDA.")
+            payload["no_data_reason"] = why or "OANDA returned no candles."
+        return payload
 
     # ------------------------------------------------------------ benchmarks
 
@@ -158,8 +176,8 @@ class DashboardData:
             )
             self.problems.pop("SONIA", None)
         except OfflineMiss:
-            self.sample_used.add("SONIA")
-            raw = sample.sonia(datetime(month.year, month.month, 1, tzinfo=timezone.utc))
+            self.missing.add("SONIA")
+            return []
         except Exception as exc:
             self.problems["SONIA"] = f"{type(exc).__name__}: {str(exc)[:120]}"
             return []
@@ -197,7 +215,8 @@ class DashboardData:
         spx = perf.rebase(spx_raw, start_equity)
 
         days = sorted({d for d, _ in spx} | {d for d, _ in desk} | {start, today})
-        cash = perf.cash_at_rate(self.sonia(start), days, start_equity)
+        rates = self.sonia(start)
+        cash = perf.cash_at_rate(rates, days, start_equity) if rates else []  # no rate, no line: never a made up one
         trend = perf.trend_baseline(
             {p: daily[p] for p in universe}, self._to_account({p: perf.daily_closes(c) for p, c in daily.items()}),
             start_equity, self.s.risk.max_risk_per_trade_pct, start,
@@ -218,5 +237,5 @@ class DashboardData:
             "series": series,
             "summary": [perf.summary_row(name, s, cash, None if name == "S&P 500" else spx)
                         for name, s in series.items() if s],
-            "sample": sorted(k for k in self.sample_used if k.endswith(" D") or k == "SONIA"),
+            "missing": sorted(k for k in self.missing if " D " in k or k == "SONIA"),
         }

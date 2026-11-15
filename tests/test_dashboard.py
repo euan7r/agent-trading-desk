@@ -64,11 +64,14 @@ def test_every_page_renders_on_dry_run_data(dry_db, page):
 
 def test_charts_page_has_selectors_and_the_open_trade(dry_db):
     at = open_page("Charts")
-    pair, tf = at.selectbox
+    pair, tf, price = at.selectbox
     assert pair.options == ["EUR_USD", "GBP_USD", "USD_JPY"] and tf.options == ["M15", "H1", "H4", "D"] and tf.value == "H4"
+    assert price.options == ["Bid", "Mid", "Ask"] and price.value == "B"  # bid by default, like TradingView
+    assert "never sample data" in text_of(at)
     table = at.dataframe[0].value
     assert list(table["Setup"]) == ["trend_continuation"] and list(table["Side"]) == ["long"]
     tf.set_value("M15")
+    price.set_value("M")
     pair.set_value("USD_JPY")
     at.run()
     assert not at.exception and "No open trade on USD_JPY" in text_of(at)
@@ -88,12 +91,12 @@ def test_trades_page_shows_the_reasoning_chain(dry_db):
     assert "max_stop_atr" in list(checks["Check"]) and set(checks["Result"]) == {"pass"}
 
 
-def test_performance_page_explains_thin_history_and_labels_sample_data(dry_db):
+def test_performance_page_explains_thin_history_and_leaves_out_missing_benchmarks(dry_db):
     at = open_page("Performance")
     body = text_of(at)
-    assert "day(s) of equity history" in body and "SAMPLE DATA" in body and "No closed trades yet" in body
-    names = list(at.dataframe[0].value[""])
-    assert names[:4] == ["Desk", "S&P 500", "Cash at SONIA", "Trend following baseline"]
+    assert "day(s) of equity history" in body and "No closed trades yet" in body
+    assert "No market data for:" in body and "SPX500_USD D mid" in body and "SAMPLE" not in body
+    assert list(at.dataframe[0].value[""]) == ["Desk"]  # no benchmark line is invented offline
 
 
 def test_performance_page_with_closed_trades_shows_breakdowns(dry_db):

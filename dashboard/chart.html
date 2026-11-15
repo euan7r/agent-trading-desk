@@ -1,7 +1,8 @@
 <!--
   Price chart for the dashboard. Drawn once, then it polls the local JSON endpoint and updates in
   place, so zoom and scroll survive every refresh. Read only: it only ever sends GET requests.
-  Placeholders (__ENDPOINT__, __PAIR__, __TF__, __POLL_MS__) are filled in by dashboard/app.py.
+  It only draws real candles: with none, it says "No market data" instead of drawing anything.
+  Placeholders (__ENDPOINT__, __PAIR__, __TF__, __PRICE__, __POLL_MS__) are filled in by dashboard/app.py.
 -->
 <style>
   body { margin: 0; font-family: "Source Sans Pro", -apple-system, "Segoe UI", sans-serif; color: #31333f; background: #fff; }
@@ -10,11 +11,15 @@
   #bar .sw { display: inline-block; width: 14px; height: 3px; vertical-align: middle; margin-right: 3px; }
   #status { margin-left: auto; color: #6b7280; }
   #status.err { color: #b91c1c; }
+  #wrap { position: relative; }
   #chart { height: 520px; border: 1px solid #e5e7eb; border-radius: 6px; }
+  #nodata { display: none; position: absolute; inset: 0; z-index: 5; background: #fff; border: 1px solid #e5e7eb;
+            border-radius: 6px; flex-direction: column; align-items: center; justify-content: center; text-align: center; }
+  #nodata h2 { margin: 0 0 8px; font-size: 26px; color: #b91c1c; }
+  #nodata p { margin: 0; max-width: 520px; color: #6b7280; font-size: 14px; }
   #legend { font-size: 12px; color: #6b7280; padding: 6px 2px 0; display: flex; flex-wrap: wrap; gap: 4px 14px; }
   #legend .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 4px; }
   #legend a { color: #6b7280; margin-left: auto; }
-  .sample { background: #fef3c7; color: #92400e; padding: 0 6px; border-radius: 4px; }
 </style>
 <div id="bar">
   <label><input type="checkbox" data-k="ema20" checked><span class="sw" style="background:#f59e0b"></span>EMA 20</label>
@@ -26,12 +31,20 @@
   <label><input type="checkbox" data-k="trades" checked>Trades</label>
   <span id="status">loading…</span>
 </div>
-<div id="chart"></div>
+<div id="wrap">
+  <div id="chart"></div>
+  <div id="nodata"><h2>No market data</h2><p id="nodata-why"></p></div>
+</div>
 <div id="legend"></div>
 <script src="https://unpkg.com/lightweight-charts@4.2.3/dist/lightweight-charts.standalone.production.js"></script>
 <script>
 (function () {
-  const ENDPOINT = "__ENDPOINT__/chart?pair=__PAIR__&tf=__TF__";
+  const ENDPOINT = "__ENDPOINT__/chart?pair=__PAIR__&tf=__TF__&price=__PRICE__";
+  const noData = document.getElementById("nodata");
+  const showNoData = (why) => {
+    document.getElementById("nodata-why").textContent = why || "";
+    noData.style.display = "flex";
+  };
   const POLL_MS = __POLL_MS__;
   const statusEl = document.getElementById("status");
   const setStatus = (html, err) => { statusEl.innerHTML = html; statusEl.className = err ? "err" : ""; };
@@ -126,20 +139,25 @@
     document.getElementById("legend").innerHTML =
       Object.entries(d.setup_colors).map(([name, c]) => `<span><span class="dot" style="background:${c}"></span>${name}</span>`).join("") +
       `<a href="https://www.tradingview.com/" target="_blank" rel="noopener">Charts by TradingView Lightweight Charts</a>`;
-    setStatus(`${d.instrument} ${d.timeframe} · ${d.candles.length} bars · updated ${d.updated}` +
-              (d.sample ? ` · <span class="sample">SAMPLE DATA</span>` : ""));
+    setStatus(`${d.instrument} ${d.timeframe} · ${d.price_name} · UK time · ${d.candles.length} bars · updated ${d.updated}`);
   }
 
   async function refresh() {
     try {
       const resp = await fetch(ENDPOINT, { method: "GET", cache: "no-store" });
       const d = await resp.json();
-      if (d.error) { setStatus(d.error, true); return; }
-      if (!d.candles.length) { setStatus("No candles available for " + d.instrument + " " + d.timeframe, true); return; }
+      if (d.error) { setStatus(d.error, true); if (!last) showNoData(d.error); return; }
+      if (!d.candles.length) {
+        setStatus(`${d.instrument} ${d.timeframe} · ${d.price_name} · no market data`, true);
+        showNoData(d.no_data_reason);
+        return;
+      }
+      noData.style.display = "none";
       last = d;
       draw(d);
     } catch (e) {
       setStatus("Chart data endpoint not reachable; retrying.", true);
+      if (!last) showNoData("The dashboard's chart data endpoint is not reachable. Retrying.");
     }
   }
   refresh();
