@@ -130,6 +130,25 @@ The chart is live OANDA practice data (bid). The other pages were taken from the
 | ![Performance](docs/screenshots/performance.jpg) | ![Activity and flags](docs/screenshots/activity.jpg) |
 | ![Costs](docs/screenshots/costs.jpg) | |
 
+## Backtest (stage A)
+
+An honest backtest of the three playbook setups as mechanical rules. Pure code, no LLM, no orders.
+
+```
+python -m agent_desk.backtest download              # ten years of OANDA practice D, H4 and H1 bid/ask candles (resumable)
+python -m agent_desk.backtest run                   # in sample 2014 to 2020 and walk forward 2021 to 2023
+python -m agent_desk.backtest run --grids           # plus sensitivity grids and a Monte Carlo drawdown distribution
+python -m agent_desk.backtest run --use-holdout     # opens the sealed 2024+ holdout; every use is logged
+```
+
+The report is written to `reports/backtest_stage_a.md`.
+
+- **Data** (`agent_desk/backtest/data.py`): candles are fetched in chunks under OANDA's 5000 limit, with `dailyAlignment=17`, `alignmentTimezone=America/New_York`, and stored through the cache layer in `data/history.db` (gitignored). Finished periods never expire, so a stopped download resumes where it left off.
+- **Rules** (`rules.py`): `pin_bar_rejection`, `fakeout` and `trend_continuation` as the strictest literal reading of `config/playbook.md`, plus the "do not trade" filters (daily chop, extended from the 20 EMA, stop wider than 1.5 x ATR, Asia only hours, Friday after 16:00 UK) and a mechanical conviction score from the conviction guide. Decisions use completed bars only.
+- **Engine** (`engine.py`): the same `features.py`, `size_for_risk`, `conviction_scale` and `RiskEngine` the live desk uses, with a parity test. Entry at the next London or New York 4 hour open, ask for longs and bid for shorts plus slippage; stop and target resolved on 1 hour bars, stop first when both are hit in one bar. The consensus gate is assumed to agree, so this measures the technical rules alone.
+- **No lookahead**: a test changes every bar after a cut and checks that no signal before the cut moves.
+- **Evaluation** (`evaluate.py`): fixed periods, by setup, pair and year, against a random entry baseline with the same stops, targets and sizing. The 2024+ holdout only runs with `--use-holdout` and appends to `reports/holdout_uses.log` and the event log.
+
 ## Setup attribution
 
 Every trade is tagged with the strategy it came from, so performance can be measured per setup.
