@@ -85,7 +85,8 @@ def fetch_range(feed: OandaFeed, instrument: str, granularity: str, start: date,
     """Bid and ask candles from `start` up to (not including) `end`, paginating if OANDA cuts a reply at 5000."""
     bars: list[Bar] = []
     frm = datetime(start.year, start.month, start.day, tzinfo=timezone.utc)
-    to = datetime(end.year, end.month, end.day, tzinfo=timezone.utc)
+    to = min(datetime(end.year, end.month, end.day, tzinfo=timezone.utc),
+             datetime.now(timezone.utc).replace(microsecond=0))  # OANDA refuses a `to` in the future
     while frm < to:
         params = {
             "granularity": granularity, "price": "BA", "from": frm.isoformat().replace("+00:00", "Z"),
