@@ -130,3 +130,23 @@ class LabelStore:
             return []
         with self.added_path.open(newline="", encoding="utf-8") as fh:
             return list(csv.DictReader(fh))
+
+
+# ---------------------------------------------------------------- what to put in front of him
+
+NEW, REVIEW = "new", "review"
+MODES = (NEW, REVIEW)
+
+
+def queue(candidates: list[dict], answered: set[str], mode: str = NEW,
+          directions: tuple[str, ...] = ("bull",)) -> list[dict]:
+    """The candidates to walk through, in batch order.
+
+    `new` keeps every candidate of the chosen directions, answered ones included, so Back
+    still reaches them; `review` keeps only the answered ones, which is the pass for going
+    back over charts to tick the boxes without hunting for them.
+    """
+    if mode not in MODES:
+        raise ValueError(f"unknown mode {mode!r}")
+    rows = [c for c in candidates if c["direction"] in directions]
+    return [c for c in rows if c["id"] in answered] if mode == REVIEW else rows

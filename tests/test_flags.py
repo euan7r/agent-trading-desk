@@ -10,6 +10,7 @@ import pytest
 
 from agent_desk.backtest.data import Bar
 from agent_desk.flags import candidates as cand
+from agent_desk.flags import labels as lbl
 from agent_desk.flags.labels import Label, LabelStore, parse_uk_time
 
 START = datetime(2016, 1, 4, tzinfo=timezone.utc)
@@ -315,8 +316,11 @@ def test_the_page_shows_a_candidate_and_no_identifying_detail(page):
                      for el in getattr(at, kind))
     assert "EUR_USD" not in words and "2016" not in words
     assert [b.label for b in at.button] == ["Take (T)", "Reject (R)", "Unsure (U)", "Back (B)", "Add"]
-    assert [c.label for c in at.checkbox] == ["Pole broke a level", "Retest of the level",
-                                              "Pin at the end of the flag"]
+    assert len(at.radio) == 1 and at.radio[0].value == "Label new ones"  # the new pass, bulls only
+    assert sorted(c.label for c in at.checkbox) == sorted(
+        ["Pole broke a level", "Retest of the level", "Pin at the end of the flag", "Include bear setups"])
+    bears = next(c for c in at.checkbox if c.label == "Include bear setups")
+    assert bears.value is False  # bulls only unless asked otherwise
 
 
 def test_an_answer_is_saved_and_the_page_moves_on(page):
@@ -346,7 +350,7 @@ def test_a_finished_run_resumes_at_the_end(page):
         store.save(label(f"EUR_USD-2016030{i}T0600Z-bull", "take"))
     at = run(page)
     assert at.session_state["index"] == 3
-    assert any("Every candidate has an answer" in str(el.value) for el in at.success)
+    assert any("Nothing left in this pass" in str(el.value) for el in at.success)
 
 
 # ---------------------------------------------------------------- a second batch
@@ -420,3 +424,52 @@ def test_the_page_walks_on_into_a_second_batch(page):
     assert at.session_state["index"] == 3  # the first batch is done, so it carries on into the second
     assert "3 of 5 answered" in at.progress[0].text
     assert not at.success  # not finished: there are two more to do
+
+
+# ---------------------------------------------------------------- the two passes
+
+
+def test_the_queue_picks_the_pass_and_the_side():
+    rows = [{"id": "a", "direction": cand.BULL}, {"id": "b", "direction": cand.BEAR},
+            {"id": "c", "direction": cand.BULL}]
+    assert [c["id"] for c in lbl.queue(rows, {"a"}, lbl.NEW)] == ["a", "c"]  # bulls, answered ones kept
+    assert [c["id"] for c in lbl.queue(rows, {"a"}, lbl.REVIEW)] == ["a"]
+    assert [c["id"] for c in lbl.queue(rows, set(), lbl.REVIEW)] == []
+    assert [c["id"] for c in lbl.queue(rows, {"a"}, lbl.NEW, (cand.BULL, cand.BEAR))] == ["a", "b", "c"]
+    with pytest.raises(ValueError):
+        lbl.queue(rows, set(), "sideways")
+
+
+def test_the_review_pass_walks_the_answered_ones_and_keeps_their_answers(page):
+    store = LabelStore(page / "flag_labels.csv", page / "added_flags.csv")
+    store.save(label("EUR_USD-20160301T0600Z-bull", "reject"))
+    store.save(label("EUR_USD-20160303T0600Z-bull", "take"))
+    at = run(page)
+    at.radio[0].set_value("Review answered").run()
+
+    assert at.session_state["index"] == 0  # a new pass starts at its own beginning
+    assert "2 candidates in this pass" in " ".join(str(c.value) for c in at.caption)
+    assert "Keep reject (K)" in [b.label for b in at.button]
+
+    at.checkbox(key="retest::EUR_USD-20160301T0600Z-bull").check().run()
+    next(b for b in at.button if b.label == "Keep reject (K)").click().run()
+
+    row = store.read()["EUR_USD-20160301T0600Z-bull"]
+    assert row["answer"] == "reject" and row["retest"] == "true"  # the answer survived, the tick landed
+    assert at.session_state["index"] == 1
+
+
+def test_an_empty_review_pass_says_so(page):
+    at = run(page)
+    at.radio[0].set_value("Review answered").run()
+    assert any("Nothing in this pass yet" in str(el.value) for el in at.info)
+
+
+def test_bear_setups_only_appear_when_asked(page):
+    extra = payload_of(["a-bear"], direction=cand.BEAR)
+    cand.write(extra, page / "candidates_bears.json")
+    st_mod.cache_data.clear()
+    at = run(page)
+    assert "3 candidates in this pass" in " ".join(str(c.value) for c in at.caption)
+    next(c for c in at.checkbox if c.label == "Include bear setups").check().run()
+    assert "4 candidates in this pass" in " ".join(str(c.value) for c in at.caption)

@@ -7,6 +7,11 @@ with no pair name, no dates and nothing after the trigger. Prices are rescaled s
 window opens at 100, because the price level on its own would name the pair. Bear setups
 are shown the way they happened; they are not flipped.
 
+Two passes, chosen in the sidebar. **Label new ones** walks the candidates with no answer
+yet. **Review answered** walks the ones already answered, for going back over them to tick
+the three boxes; there **K** keeps the answer already given and saves only the ticks. Bear
+setups are off by default, because they are the side Euan does not trade.
+
 Read only, like the rest of `dashboard/`: it touches no broker and no order. Every answer
 is written to `data/labels/flag_labels.csv` the moment it is given, so closing the tab
 loses nothing and reopening it carries on where you left off.
@@ -68,13 +73,13 @@ def chart(bars: list[list[float]]) -> None:
 
 
 def keyboard() -> None:
-    """T, R, U and B press the matching button. Bound once on the parent page, never while typing."""
+    """T, R, U, K and B press the matching button. Bound once on the parent page, never while typing."""
     components.html(
         """
 <script>
 (function () {
   const doc = window.parent.document;
-  const KEYS = { t: "Take", r: "Reject", u: "Unsure", b: "Back" };
+  const KEYS = { t: "Take", r: "Reject", u: "Unsure", b: "Back", k: "Keep" };
   // Shared with the chart frame, which forwards the keys it swallows when it has focus.
   window.parent.__flagKey = function (key) {
     const want = KEYS[(key || "").toLowerCase()];
@@ -110,11 +115,12 @@ def seed_widgets(candidate: dict, prior: dict[str, str] | None) -> None:
         st.session_state[note_key] = (prior or {}).get("note", "")
 
 
-def record(candidate: dict, answer: str, total: int) -> None:
+def record(candidate: dict, answer: str | None, total: int, prior: dict[str, str] | None = None) -> None:
+    """Save the ticks and the note, with `answer`, or with the one already given when it is None."""
     cid = candidate["id"]
     store().save(Label(
         candidate_id=cid, pair=candidate["pair"], direction=candidate["direction"],
-        trigger_time=candidate["trigger_time"], answer=answer,
+        trigger_time=candidate["trigger_time"], answer=answer or (prior or {}).get("answer", "unsure"),
         broke_level=st.session_state.get(f"broke_level::{cid}", False),
         retest=st.session_state.get(f"retest::{cid}", False),
         pin_at_end=st.session_state.get(f"pin_at_end::{cid}", False),
@@ -156,25 +162,40 @@ if not files:
     st.stop()
 
 payload = load(tuple((str(p), p.stat().st_mtime) for p in files))
-candidates = payload["candidates"]
-order = [c["id"] for c in candidates]
 answers = store().read()
 
-if "index" not in st.session_state:
-    st.session_state.index = store().resume_at(order)
+with st.sidebar:
+    st.caption("What to look at")
+    mode = lbl.REVIEW if st.radio("Pass", ["Label new ones", "Review answered"],
+                                  label_visibility="collapsed") == "Review answered" else lbl.NEW
+    bears = st.checkbox("Include bear setups", value=False,
+                        help="Off by default: the short side is the one Euan does not trade.")
+
+directions = (cand.BULL, cand.BEAR) if bears else (cand.BULL,)
+candidates = lbl.queue(payload["candidates"], set(answers), mode, directions)
+order = [c["id"] for c in candidates]
+
+view = (mode, bears)  # a different pass is a different walk, so it starts at its own beginning
+if st.session_state.get("view") != view:
+    st.session_state.view = view
+    st.session_state.index = 0 if mode == lbl.REVIEW else store().resume_at(order)
 
 done = sum(1 for cid in order if cid in answers)
 counts = store().counts()
 
 st.title("Flag labelling")
-st.caption(f"{len(order)} candidates · no pair, no dates, nothing after the trigger candle · "
+st.caption(f"{len(order)} candidates in this pass · no pair, no dates, nothing after the trigger candle · "
            f"prices rescaled to 100 at the left edge · answers saved to data/labels/flag_labels.csv")
-st.progress(done / len(order) if order else 0.0,
+if not order:
+    st.info("Nothing in this pass yet. Label some first, or turn the bear setups on.")
+    missed_form()
+    st.stop()
+st.progress(done / len(order),
             text=f"{done} of {len(order)} answered — " + ", ".join(f"{counts[a]} {a}" for a in ANSWERS))
 
 index = st.session_state.index
 if index >= len(order):
-    st.success("Every candidate has an answer. Tell Claude that labelling is done.")
+    st.success("Nothing left in this pass. Tell Claude that labelling is done.")
     st.button("Back", on_click=back)
     missed_form()
     st.stop()
@@ -189,15 +210,18 @@ with left:
     chart(candidate["candles"])
 
 with right:
-    st.subheader("Is this a flag you would take?")
+    st.subheader("Tick what you see on it" if mode == lbl.REVIEW else "Is this a flag you would take?")
     st.checkbox("Pole broke a level", key=f"broke_level::{candidate['id']}")
     st.checkbox("Retest of the level", key=f"retest::{candidate['id']}")
     st.checkbox("Pin at the end of the flag", key=f"pin_at_end::{candidate['id']}")
     st.text_input("Note", key=f"note::{candidate['id']}", placeholder="optional")
+    if mode == lbl.REVIEW and prior:
+        st.button(f"Keep {prior['answer']} (K)", key="btn::keep", width="stretch", type="primary",
+                  on_click=record, args=(candidate, None, len(order), prior))
     for answer in ANSWERS:
         st.button(f"{answer.capitalize()} ({SHORTCUTS[answer]})", key=f"btn::{answer}", width="stretch",
-                  type="primary" if answer == "take" else "secondary",
-                  on_click=record, args=(candidate, answer, len(order)))
+                  type="primary" if answer == "take" and mode == lbl.NEW else "secondary",
+                  on_click=record, args=(candidate, answer, len(order), prior))
     st.button("Back (B)", on_click=back, width="stretch", disabled=index == 0)
 
 missed_form()
