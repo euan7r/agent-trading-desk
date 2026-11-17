@@ -261,3 +261,49 @@ def null_best_mcc(items: list[Item], runs: int = 1000, seed: int = 0,
         rng.shuffle(shuffled)
         nulls.append(best(shuffled))
     return nulls, best(truth)
+
+
+MIN_TAKES = 5  # fewer takes than this in the tuning half and there is nothing to fit
+
+
+@dataclass(frozen=True)
+class Fitted:
+    """One complete fit: what was chosen, how it scored, and what the same search finds on noise."""
+
+    name: str
+    train: list[Item]
+    test: list[Item]
+    params: Params | None
+    on_train: Score
+    on_test: Score
+    null_mean: float = 0.0
+    null_95: float = 0.0
+    null_beat: float = 0.0  # share of reshuffles that did at least as well as the real answers
+    note: str = ""
+
+    @property
+    def fitted(self) -> bool:
+        return self.params is not None
+
+
+def fit(items: list[Item], name: str, null_runs: int = 0) -> Fitted:
+    """Tune on the first 70% of `items` by date, score once on the rest, and test the search itself."""
+    train, test = split(items)
+    takes = sum(1 for i in train if i.wanted)
+    if takes < MIN_TAKES:
+        return Fitted(name, train, test, None, Score(), Score(),
+                      note=f"only {takes} takes in the tuning half: too few to fit anything to")
+    params, on_train = search(train)[0]
+    on_test = evaluate(test, params)
+    mean = p95 = beat = 0.0
+    if null_runs:
+        try:
+            nulls, real = null_best_mcc(train, runs=null_runs, params_list=grid())
+        except ImportError:
+            pass
+        else:
+            nulls.sort()
+            mean = sum(nulls) / len(nulls)
+            p95 = nulls[int(len(nulls) * 0.95)]
+            beat = sum(1 for n in nulls if n >= real) / len(nulls)
+    return Fitted(name, train, test, params, on_train, on_test, mean, p95, beat)

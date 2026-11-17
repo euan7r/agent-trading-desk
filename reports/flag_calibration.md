@@ -1,12 +1,12 @@
 # Flag calibration, phase 1
 
-_Written 2026-11-17 01:16 UTC. No trade outcome is used anywhere in this report._
+_Written 2026-11-17 01:26 UTC. No trade outcome is used anywhere in this report._
 
 ## What this found
 
 **The tuned detector does not reproduce Euan's eye.** Its correlation with his answers is +0.16 on the years it was tuned on and +0.11 on the years held back, where 0 is guessing. It agrees with 38% of the held back answers, which is worse than simply rejecting every candidate (70%), and it raises a false alarm on 85% of the ones he rejected. Reshuffling his answers at random and searching the same grid does *better* than the real answers do, more often than not, which is the clearest way of saying the thresholds found nothing.
 
-**One thing does predict his answers: direction.** Taking every bull candidate and rejecting every bear one — not a flag rule at all — scores +0.53 and +0.60 on the two periods, agreeing with 81% of the held back answers. He took 61% of the bull candidates and 9% of the bear ones. Whether that is a real asymmetry in how these setups look, or an artefact of the labelling, is the question to settle before any of this is backtested.
+**One thing does predict his answers: direction.** Taking every bull candidate and rejecting every bear one — not a flag rule at all — scores +0.53 and +0.60 on the two periods, agreeing with 81% of the held back answers. He took 61% of the bull candidates and 9% of the bear ones. Asked about it, Euan confirmed the asymmetry is real: bear flags genuinely look worse to him. So the detector was fitted to each direction on its own as well — and that fails too, for the reasons in the next section.
 
 ## What was labelled
 
@@ -64,6 +64,22 @@ The winner is `pole>=1.5ATR eff>=0.5 flag<=0.75 retrace<=0.7 [break]`. Only this
 | Take every bull, held back | 47 | 12 | 7 | 2 | 26 | 81% | 63% | 86% | 21% | +0.60 |
 
 Precision is how many of the detector's takes Euan also took; with a 33% take rate in the set, anything near that is no information at all.
+
+## Fitted to each direction on its own
+
+Since the two directions are not the same problem, each was given its own fit: the same 405 combinations, the same first-70%-by-date split within that direction, scored once on the rest, and the same reshuffle test of the search itself.
+
+| fitted on | answers | takes | tuning | held back | the bar to clear | reshuffles that beat it |
+|---|--:|--:|--:|--:|--:|--:|
+| every candidate | 156 | 51 | +0.16 | **+0.11** | +0.28 | 62% |
+| bulls only | 70 | 43 | +0.28 | **+0.16** | +0.37 | 35% |
+| bears only | 86 | 8 | +0.36 | **-0.06** | +0.43 | 23% |
+
+"The bar to clear" is the 95th percentile of what the same search reaches on reshuffled answers: a result below it is indistinguishable from the search doing its job on noise. **Not one of the three clears its own bar.**
+
+The bull-only fit is the most promising of them and still is not usable. It reaches +0.28 where the reshuffles average their best at +0.24, and on the held back bulls it takes 1 of 21 candidates — too few calls to read anything into, whatever the precision on them happens to be.
+
+The bear-only fit is the clearest illustration of why the reshuffle test is here: it scores +0.36 on the half it was tuned on and -0.06 on the half it was not, off 6 takes. That is a fit to six answers, not a rule.
 
 ### Where the disagreement sits
 
@@ -186,9 +202,12 @@ The pale band is the pole the detector found, the dashed blue line the level it 
 
 ## Where this leaves phase 2
 
-Tuning shape thresholds against these answers does not produce a detector worth backtesting: the best of 405 combinations is within noise of guessing, on both periods. Three things would change that, in the order I would do them:
+Tuning shape thresholds against these answers does not produce a detector worth backtesting, whether it is fitted to everything or to one direction at a time. The direction question is settled — bear flags genuinely look worse to Euan — and settling it did not rescue the fit, because the problem is not that the two directions were mixed. The problem is that these 156 answers do not contain enough signal, about shape, for 405 combinations to find.
 
-1. **Settle the direction question.** If bear flags genuinely look worse, the detector should be told so and measured separately per direction. If they do not, the labelling needs redoing before anything is built on it.
-2. **Use the tick boxes.** The level break and the retest are the parts of the playbook's flag that this report could not test at all. A second pass over the same 200 charts, ticking them, would say whether they are what separates a take from a reject.
-3. **Only then tune.** With a feature that actually separates the two, the same grid and the same held back years will mean something.
+What would change that, in the order I would do it:
+
+1. **Use the tick boxes.** The level break and the retest are the parts of the playbook's flag this report could not test at all, because no box was ticked on any of the 200. A second pass over the same charts, ticking them, costs an evening and would say whether those three features are what separates a take from a reject. If they are, they belong in the detector as requirements rather than as options a grid search may switch on.
+2. **Label more bulls.** Bull flags are the half he actually trades, and 70 answers, 49 of them in the tuning half, is thin: on that much data a search of 405 combinations needs to reach about +0.37 before it means anything. The finder turned up 603 bull candidates in these years and only 100 were sampled, so there are 503 more to label without touching a new year.
+3. **Leave the bears.** Eight takes out of 86 is not a setup he trades; it is a setup he avoids. Phase 2 should either drop the short side or find out what the eight have in common, and eight is too few for the second.
+4. **Only then tune.** With a feature that separates the two answers, the same grid, the same date split and the same reshuffle test will mean something. None of this should reach a backtest until one of them clears its bar.
 

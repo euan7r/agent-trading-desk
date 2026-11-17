@@ -214,8 +214,15 @@ thresholds are tuned on the first 70% of the answers by trigger date and scored 
 combinations correlates +0.11 with Euan's answers on the held back years, and reshuffling his
 answers at random beats that more often than not — the search found noise. One thing does predict
 his answers, and it is not a shape: he took 61% of the bull candidates and 9% of the bear ones, and
-"take every bull" correlates +0.60 on the same held back years. `reports/flag_calibration.md` has
-the full numbers and example charts of every match, miss and false alarm.
+"take every bull" correlates +0.60 on the same held back years.
+
+That asymmetry is real — bear flags genuinely look worse to Euan — so each direction was also fitted
+on its own. Neither clears the bar: bulls reach +0.16 on their held back half where the reshuffle
+test puts the bar at +0.37, and bears, on 8 takes in 86 answers, go from +0.36 on the half they were
+tuned on to -0.06 on the half they were not. The honest reading is that 156 answers are not enough
+for a 405 combination search, not that the thresholds are wrong.
+`reports/flag_calibration.md` has the full numbers and example charts of every match, miss and false
+alarm.
 
 ## Setup attribution
 

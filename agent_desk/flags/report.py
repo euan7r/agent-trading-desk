@@ -24,6 +24,19 @@ def _pct(x: float) -> str:
     return f"{x * 100:.0f}%"
 
 
+def _unsampled_bulls() -> str:
+    """How many bull candidates the finder has that nobody has looked at yet."""
+    from agent_desk.flags import candidates as cand
+
+    if not cand.CANDIDATES_FILE.exists():
+        return "The finder has more bull candidates in these years that were never sampled."
+    payload = cand.read()
+    found = sum(n for key, n in payload["found_by_cell"].items() if key.endswith(cand.BULL))
+    sampled = sum(1 for c in payload["candidates"] if c["direction"] == cand.BULL)
+    return (f"The finder turned up {found} bull candidates in these years and only {sampled} were sampled, "
+            f"so there are {found - sampled} more to label without touching a new year.")
+
+
 def score_row(name: str, s: Score) -> str:
     return (f"| {name} | {s.total} | {s.tp} | {s.fp} | {s.fn} | {s.tn} | {_pct(s.agreement)} | "
             f"{_pct(s.precision)} | {_pct(s.recall)} | {_pct(s.false_alarm_rate)} | {s.mcc:+.2f} |")
@@ -87,8 +100,9 @@ def build(items: list[Item] | None = None, report: Path = REPORT, images: Path =
         f"{_pct(sum(1 for i in items if i.direction == 'bull' and i.wanted) / max(1, sum(1 for i in items if i.direction == 'bull')))} "
         f"of the bull candidates and "
         f"{_pct(sum(1 for i in items if i.direction == 'bear' and i.wanted) / max(1, sum(1 for i in items if i.direction == 'bear')))} "
-        "of the bear ones. Whether that is a real asymmetry in how these setups look, or an artefact of the "
-        "labelling, is the question to settle before any of this is backtested.\n")
+        "of the bear ones. Asked about it, Euan confirmed the asymmetry is real: bear flags genuinely look "
+        "worse to him. So the detector was fitted to each direction on its own as well — and that fails too, "
+        "for the reasons in the next section.\n")
 
     add("## What was labelled\n")
     add(f"- {len(items) } candidates with a Take or Reject answer; {takes} takes, {len(items) - takes} rejects "
@@ -159,6 +173,42 @@ def build(items: list[Item] | None = None, report: Path = REPORT, images: Path =
     add("Precision is how many of the detector's takes Euan also took; with a "
         f"{_pct(base)} take rate in the set, anything near that is no information at all.\n")
 
+    add("## Fitted to each direction on its own\n")
+    add("Since the two directions are not the same problem, each was given its own fit: the same 405 "
+        "combinations, the same first-70%-by-date split within that direction, scored once on the rest, and "
+        "the same reshuffle test of the search itself.\n")
+    add("| fitted on | answers | takes | tuning | held back | the bar to clear | reshuffles that beat it |\n"
+        "|---|--:|--:|--:|--:|--:|--:|")
+    fits = [tune.fit(items, "every candidate", NULL_RUNS),
+            tune.fit([i for i in items if i.direction == "bull"], "bulls only", NULL_RUNS),
+            tune.fit([i for i in items if i.direction == "bear"], "bears only", NULL_RUNS)]
+    for f in fits:
+        n = len(f.train) + len(f.test)
+        t = sum(1 for i in f.train + f.test if i.wanted)
+        if not f.fitted:
+            add(f"| {f.name} | {n} | {t} | — | — | — | _{f.note}_ |")
+            continue
+        add(f"| {f.name} | {n} | {t} | {f.on_train.mcc:+.2f} | **{f.on_test.mcc:+.2f}** | "
+            f"{f.null_95:+.2f} | {f.null_beat:.0%} |")
+    add("")
+    add("\"The bar to clear\" is the 95th percentile of what the same search reaches on reshuffled answers: a "
+        "result below it is indistinguishable from the search doing its job on noise. **Not one of the three "
+        "clears its own bar.**\n")
+
+    bull_fit = fits[1]
+    if bull_fit.fitted:
+        add(f"The bull-only fit is the most promising of them and still is not usable. It reaches "
+            f"{bull_fit.on_train.mcc:+.2f} where the reshuffles average their best at "
+            f"{bull_fit.null_mean:+.2f}, and on the held back bulls it takes "
+            f"{bull_fit.on_test.tp + bull_fit.on_test.fp} of {len(bull_fit.test)} candidates — too few calls "
+            "to read anything into, whatever the precision on them happens to be.\n")
+    bear_fit = fits[2]
+    if bear_fit.fitted:
+        add(f"The bear-only fit is the clearest illustration of why the reshuffle test is here: it scores "
+            f"{bear_fit.on_train.mcc:+.2f} on the half it was tuned on and {bear_fit.on_test.mcc:+.2f} on the "
+            f"half it was not, off {sum(1 for i in bear_fit.train if i.wanted)} takes. That is a fit to six "
+            "answers, not a rule.\n")
+
     add("### Where the disagreement sits\n")
     add("| split | answers | takes | detector takes | agreement | correlation |\n|---|--:|--:|--:|--:|--:|")
     for name, groups in (("direction", tune.breakdown(items, params, lambda i: i.direction)),
@@ -187,17 +237,26 @@ def build(items: list[Item] | None = None, report: Path = REPORT, images: Path =
         add(example_block(group, params, kind.lower(), slug, images))
 
     add("## Where this leaves phase 2\n")
-    add("Tuning shape thresholds against these answers does not produce a detector worth backtesting: the best "
-        "of 405 combinations is within noise of guessing, on both periods. Three things would change that, in "
-        "the order I would do them:\n\n"
-        "1. **Settle the direction question.** If bear flags genuinely look worse, the detector should be told "
-        "so and measured separately per direction. If they do not, the labelling needs redoing before anything "
-        "is built on it.\n"
-        "2. **Use the tick boxes.** The level break and the retest are the parts of the playbook's flag that "
-        "this report could not test at all. A second pass over the same 200 charts, ticking them, would say "
-        "whether they are what separates a take from a reject.\n"
-        "3. **Only then tune.** With a feature that actually separates the two, the same grid and the same "
-        "held back years will mean something.\n")
+    add("Tuning shape thresholds against these answers does not produce a detector worth backtesting, whether "
+        "it is fitted to everything or to one direction at a time. The direction question is settled — bear "
+        "flags genuinely look worse to Euan — and settling it did not rescue the fit, because the problem is "
+        "not that the two directions were mixed. The problem is that these 156 answers do not contain enough "
+        "signal, about shape, for 405 combinations to find.\n")
+    add("What would change that, in the order I would do it:\n\n"
+        "1. **Use the tick boxes.** The level break and the retest are the parts of the playbook's flag this "
+        "report could not test at all, because no box was ticked on any of the 200. A second pass over the "
+        "same charts, ticking them, costs an evening and would say whether those three features are what "
+        "separates a take from a reject. If they are, they belong in the detector as requirements rather than "
+        "as options a grid search may switch on.\n"
+        "2. **Label more bulls.** Bull flags are the half he actually trades, and 70 answers, 49 of them in "
+        f"the tuning half, is thin: on that much data a search of {grid_size} combinations needs to reach "
+        f"about {fits[1].null_95:+.2f} before it means anything. {_unsampled_bulls()}\n"
+        "3. **Leave the bears.** Eight takes out of 86 is not a setup he trades; it is a setup he avoids. "
+        "Phase 2 should either drop the short side or find out what the eight have in common, and eight is too "
+        "few for the second.\n"
+        "4. **Only then tune.** With a feature that separates the two answers, the same grid, the same date "
+        "split and the same reshuffle test will mean something. None of this should reach a backtest until "
+        "one of them clears its bar.\n")
 
     report.parent.mkdir(parents=True, exist_ok=True)
     report.write_text("\n".join(out) + "\n", encoding="utf-8")

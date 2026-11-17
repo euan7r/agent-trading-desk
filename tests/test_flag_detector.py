@@ -230,3 +230,48 @@ def test_the_committed_answers_load_and_split():
     train, test = tune.split(items)
     assert len(train) + len(test) == len(items)
     assert not {i.id for i in train} & {i.id for i in test}
+
+
+# ---------------------------------------------------------------- fitting one cut at a time
+
+
+def mixed(n_take: int, n_reject: int, direction: str = BULL) -> list[Item]:
+    out = [item(direction, "take", bull_window(), START + timedelta(days=i)) for i in range(n_take)]
+    out += [item(direction, "reject", rows_flat(60), START + timedelta(days=100 + i)) for i in range(n_reject)]
+    return sorted(out, key=lambda i: i.trigger_time)
+
+
+def test_a_cut_with_too_few_takes_is_not_fitted():
+    f = tune.fit(mixed(2, 20), "thin")
+    assert not f.fitted and f.params is None
+    assert "too few" in f.note
+    assert f.on_test.total == 0  # and nothing is reported as if it had been measured
+
+
+def test_a_fit_splits_by_date_and_keeps_every_item():
+    items = mixed(10, 10)
+    f = tune.fit(items, "bulls")
+    assert f.fitted
+    assert len(f.train) + len(f.test) == len(items)
+    assert f.train[-1].trigger_time <= f.test[0].trigger_time
+    assert f.on_train.total == len(f.train) and f.on_test.total == len(f.test)
+
+
+def test_the_reshuffle_test_leaves_the_detectors_alone():
+    pytest.importorskip("numpy")
+    items = mixed(10, 10)
+    train, _ = tune.split(items)
+    small = tune.grid()[:20]
+    nulls, real = tune.null_best_mcc(train, runs=50, seed=1, params_list=small)
+    assert len(nulls) == 50
+    assert all(-1.0 <= n <= 1.0 for n in nulls)
+    assert real == pytest.approx(max(tune.evaluate(train, p).mcc for p in small))
+
+
+def test_the_reshuffle_test_is_deterministic():
+    pytest.importorskip("numpy")
+    train, _ = tune.split(mixed(8, 12))
+    small = tune.grid()[:20]
+    first = tune.null_best_mcc(train, runs=20, seed=3, params_list=small)[0]
+    again = tune.null_best_mcc(train, runs=20, seed=3, params_list=small)[0]
+    assert first == again
