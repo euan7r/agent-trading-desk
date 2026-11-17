@@ -199,6 +199,24 @@ the finder missed can be added by hand; they go to `data/labels/added_flags.csv`
 Both the candidates and the answers are committed, so the labelled set is reproducible without
 the gitignored price history.
 
+### Calibration
+
+```
+python scripts/flag_calibration.py          # writes reports/flag_calibration.md and its charts
+```
+
+The strict detector (`agent_desk/flags/detector.py`) reads a pole, a flag, a swing level the pole
+broke, a retest of that level and a pin on the trigger bar, all from completed bars only. Its
+thresholds are tuned on the first 70% of the answers by trigger date and scored once on the last
+30%. Trade outcomes are not used at any point in phase 1.
+
+**The result, as of the 200 labelled candidates: it does not work.** The best of 405 threshold
+combinations correlates +0.11 with Euan's answers on the held back years, and reshuffling his
+answers at random beats that more often than not — the search found noise. One thing does predict
+his answers, and it is not a shape: he took 61% of the bull candidates and 9% of the bear ones, and
+"take every bull" correlates +0.60 on the same held back years. `reports/flag_calibration.md` has
+the full numbers and example charts of every match, miss and false alarm.
+
 ## Setup attribution
 
 Every trade is tagged with the strategy it came from, so performance can be measured per setup.
@@ -238,6 +256,8 @@ Per setup it prints the number of trades, win rate, average R, expectancy (accou
 | `agent_desk/backtest/pin_rules.py` | The simple pin bar and its four pre-registered variant filters |
 | `agent_desk/backtest/significance.py` | Standard error, t statistic, bootstrap intervals, breakeven win rate |
 | `agent_desk/flags/candidates.py` | The loose 4H flag finder and the stratified sample to label |
+| `agent_desk/flags/detector.py` | The strict detector: pole, flag, level break, retest, pin |
+| `agent_desk/flags/tune.py` | Fitting its thresholds to the answers, and what the search is worth |
 | `agent_desk/flags/labels.py` | Euan's answers: written at once, resumable, plus the flags he adds |
 | `agent_desk/analysis/` | Everything the dashboard calculates: performance and benchmarks, trade reasoning chains, activity, costs, chart data, cached data sources, the chart's local JSON endpoint |
 | `dashboard/` | The Streamlit app, the chart page and the flag labelling page (layout only) |
