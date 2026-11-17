@@ -172,6 +172,33 @@ Each runs at 3R, 4R and 5R, with and without a 20 trading day maximum hold: 24 c
 
 Every result carries the standard error of its average R, a t statistic and a 10,000 sample percentile bootstrap interval, alongside the win rate it would need just to break even after costs. An interval that includes zero is labelled **not distinguishable from noise**, which is the honest answer for most of these results.
 
+## Flag study, phase 1: calibration
+
+Before any flag rule is backtested, the detector is taught what Euan actually means by a flag.
+Phase 1 produces the answers; it never looks at a trade outcome.
+
+```
+python scripts/find_flag_candidates.py      # writes data/labels/candidates.json
+streamlit run dashboard/label_flags.py      # label them by eye, http://localhost:8501
+```
+
+The finder is deliberately loose: a pole of 3 to 10 four hour bars at least 1.5 ATR tall and
+mostly one way, then 3 to 12 bars of consolidation that neither gives back more than 70% of the
+pole nor runs more than 25% past it. Over 2014 to 2020 on EUR_USD, GBP_USD and USD_JPY it finds
+about 1,200 candidates, of which 200 are sampled evenly across pair, year and direction.
+
+The labelling page is blind on purpose: about 80 four hour bars ending at the trigger candle,
+no pair name, no dates, no time axis, and nothing after the trigger. Prices are rescaled so the
+window opens at 100, because the price level alone would name the pair. Bear setups are shown
+the way they happened, not flipped. **T** takes, **R** rejects, **U** is unsure, **B** goes back;
+three tick boxes record whether the pole broke a level, whether there was a retest, and whether
+the flag ended on a pin. Every answer is written to `data/labels/flag_labels.csv` the moment it
+is given, so closing the tab loses nothing and reopening it carries on where it stopped. Flags
+the finder missed can be added by hand; they go to `data/labels/added_flags.csv`.
+
+Both the candidates and the answers are committed, so the labelled set is reproducible without
+the gitignored price history.
+
 ## Setup attribution
 
 Every trade is tagged with the strategy it came from, so performance can be measured per setup.
@@ -210,8 +237,10 @@ Per setup it prints the number of trades, win rate, average R, expectancy (accou
 | `agent_desk/run.py`, `agent_desk/report.py` | CLI and the cycle report |
 | `agent_desk/backtest/pin_rules.py` | The simple pin bar and its four pre-registered variant filters |
 | `agent_desk/backtest/significance.py` | Standard error, t statistic, bootstrap intervals, breakeven win rate |
+| `agent_desk/flags/candidates.py` | The loose 4H flag finder and the stratified sample to label |
+| `agent_desk/flags/labels.py` | Euan's answers: written at once, resumable, plus the flags he adds |
 | `agent_desk/analysis/` | Everything the dashboard calculates: performance and benchmarks, trade reasoning chains, activity, costs, chart data, cached data sources, the chart's local JSON endpoint |
-| `dashboard/` | The Streamlit app and the chart page (layout only) |
+| `dashboard/` | The Streamlit app, the chart page and the flag labelling page (layout only) |
 
 ## Design principles
 
