@@ -130,6 +130,104 @@ The chart is live OANDA practice data (bid). The other pages were taken from the
 | ![Performance](docs/screenshots/performance.jpg) | ![Activity and flags](docs/screenshots/activity.jpg) |
 | ![Costs](docs/screenshots/costs.jpg) | |
 
+## Backtest (stage A)
+
+An honest backtest of the three playbook setups as mechanical rules. Pure code, no LLM, no orders.
+
+```
+python -m agent_desk.backtest download              # ten years of OANDA practice D, H4 and H1 bid/ask candles (resumable)
+python -m agent_desk.backtest run                   # in sample 2014 to 2020 and walk forward 2021 to 2023
+python -m agent_desk.backtest run --grids           # plus sensitivity grids and a Monte Carlo drawdown distribution
+python -m agent_desk.backtest run --use-holdout     # opens the sealed 2024+ holdout; every use is logged
+```
+
+The report is written to `reports/backtest_stage_a.md`.
+
+- **Data** (`agent_desk/backtest/data.py`): candles are fetched in chunks under OANDA's 5000 limit, with `dailyAlignment=17`, `alignmentTimezone=America/New_York`, and stored through the cache layer in `data/history.db` (gitignored). Finished periods never expire, so a stopped download resumes where it left off.
+- **Rules** (`rules.py`): `pin_bar_rejection`, `fakeout` and `trend_continuation` as the strictest literal reading of `config/playbook.md`, plus the "do not trade" filters (daily chop, extended from the 20 EMA, stop wider than 1.5 x ATR, Asia only hours, Friday after 16:00 UK) and a mechanical conviction score from the conviction guide. Decisions use completed bars only.
+- **Engine** (`engine.py`): the same `features.py`, `size_for_risk`, `conviction_scale` and `RiskEngine` the live desk uses, with a parity test. Entry at the next London or New York 4 hour open, ask for longs and bid for shorts plus slippage; stop and target resolved on 1 hour bars, stop first when both are hit in one bar. The consensus gate is assumed to agree, so this measures the technical rules alone.
+- **No lookahead**: a test changes every bar after a cut and checks that no signal before the cut moves.
+- **Evaluation** (`evaluate.py`): fixed periods, by setup, pair and year, against a random entry baseline with the same stops, targets and sizing. The 2024+ holdout only runs with `--use-holdout` and appends to `reports/holdout_uses.log` and the event log.
+
+## Pin bar study (v2)
+
+A separate, simpler study on the same engine: is a daily pin bar worth anything on its own? Stage A read the playbook's pin bar rule literally and it almost never triggered, so this strips the idea back.
+
+```
+python -m agent_desk.backtest pin        # writes reports/backtest_pin_v2.md
+```
+
+The pin: a daily candle (17:00 New York close) whose wick is at least 2/3 of its range with the close in the opposite third. Entry at the next London 4 hour open, stop beyond the wick extreme by the spread, target a fixed R multiple of the realised risk. Costs, sizing and the hard risk checks come from the engine, which is the live desk's own code.
+
+Four variants, fixed before the numbers were seen and all reported:
+
+| | Filter |
+|---|---|
+| A | any pin (baseline) |
+| B | the wick swept the previous day's extreme and the candle closed back inside its range |
+| C | the pin points the same way as the daily EMA 50 slope |
+| D | the wick reached a confirmed daily swing level from the last 60 days |
+
+Each runs at 3R, 4R and 5R, with and without a 20 trading day maximum hold: 24 configurations per period. **4R with no time stop is the primary result**; the rest are sensitivity checks, not a menu to pick a winner from. Periods are in sample 2014 to 2020 and walk forward 2021 to 2023. The 2024 onwards holdout is not touched by this study.
+
+Every result carries the standard error of its average R, a t statistic and a 10,000 sample percentile bootstrap interval, alongside the win rate it would need just to break even after costs. An interval that includes zero is labelled **not distinguishable from noise**, which is the honest answer for most of these results.
+
+## Flag study, phase 1: calibration
+
+Before any flag rule is backtested, the detector is taught what Euan actually means by a flag.
+Phase 1 produces the answers; it never looks at a trade outcome.
+
+```
+python scripts/find_flag_candidates.py          # writes data/labels/candidates.json
+python scripts/find_flag_candidates.py --bulls  # batch two: every bull the first batch missed
+streamlit run dashboard/label_flags.py          # label them by eye, http://localhost:8501
+```
+
+The page reads every `data/labels/candidates*.json` as one set, first batch first, and resumes at the
+first unanswered one, so a new batch is just another file.
+
+The finder is deliberately loose: a pole of 3 to 10 four hour bars at least 1.5 ATR tall and
+mostly one way, then 3 to 12 bars of consolidation that neither gives back more than 70% of the
+pole nor runs more than 25% past it. Over 2014 to 2020 on EUR_USD, GBP_USD and USD_JPY it finds
+about 1,200 candidates, of which 200 are sampled evenly across pair, year and direction.
+
+The labelling page is blind on purpose: about 80 four hour bars ending at the trigger candle,
+no pair name, no dates, no time axis, and nothing after the trigger. Prices are rescaled so the
+window opens at 100, because the price level alone would name the pair. Bear setups are shown
+the way they happened, not flipped. **T** takes, **R** rejects, **U** is unsure, **B** goes back;
+three tick boxes record whether the pole broke a level, whether there was a retest, and whether
+the flag ended on a pin. Every answer is written to `data/labels/flag_labels.csv` the moment it
+is given, so closing the tab loses nothing and reopening it carries on where it stopped. Flags
+the finder missed can be added by hand; they go to `data/labels/added_flags.csv`.
+
+Both the candidates and the answers are committed, so the labelled set is reproducible without
+the gitignored price history.
+
+### Calibration
+
+```
+python scripts/flag_calibration.py          # writes reports/flag_calibration.md and its charts
+```
+
+The strict detector (`agent_desk/flags/detector.py`) reads a pole, a flag, a swing level the pole
+broke, a retest of that level and a pin on the trigger bar, all from completed bars only. Its
+thresholds are tuned on the first 70% of the answers by trigger date and scored once on the last
+30%. Trade outcomes are not used at any point in phase 1.
+
+**The result, as of the 200 labelled candidates: it does not work.** The best of 405 threshold
+combinations correlates +0.11 with Euan's answers on the held back years, and reshuffling his
+answers at random beats that more often than not — the search found noise. One thing does predict
+his answers, and it is not a shape: he took 61% of the bull candidates and 9% of the bear ones, and
+"take every bull" correlates +0.60 on the same held back years.
+
+That asymmetry is real — bear flags genuinely look worse to Euan — so each direction was also fitted
+on its own. Neither clears the bar: bulls reach +0.16 on their held back half where the reshuffle
+test puts the bar at +0.37, and bears, on 8 takes in 86 answers, go from +0.36 on the half they were
+tuned on to -0.06 on the half they were not. The honest reading is that 156 answers are not enough
+for a 405 combination search, not that the thresholds are wrong.
+`reports/flag_calibration.md` has the full numbers and example charts of every match, miss and false
+alarm.
+
 ## Setup attribution
 
 Every trade is tagged with the strategy it came from, so performance can be measured per setup.
@@ -166,8 +264,14 @@ Per setup it prints the number of trades, win rate, average R, expectancy (accou
 | `agent_desk/state.py` | Persists the book so restarts lose nothing |
 | `agent_desk/storage.py` | SQLite event log, data cache, raw inputs per cycle |
 | `agent_desk/run.py`, `agent_desk/report.py` | CLI and the cycle report |
+| `agent_desk/backtest/pin_rules.py` | The simple pin bar and its four pre-registered variant filters |
+| `agent_desk/backtest/significance.py` | Standard error, t statistic, bootstrap intervals, breakeven win rate |
+| `agent_desk/flags/candidates.py` | The loose 4H flag finder and the stratified sample to label |
+| `agent_desk/flags/detector.py` | The strict detector: pole, flag, level break, retest, pin |
+| `agent_desk/flags/tune.py` | Fitting its thresholds to the answers, and what the search is worth |
+| `agent_desk/flags/labels.py` | Euan's answers: written at once, resumable, plus the flags he adds |
 | `agent_desk/analysis/` | Everything the dashboard calculates: performance and benchmarks, trade reasoning chains, activity, costs, chart data, cached data sources, the chart's local JSON endpoint |
-| `dashboard/` | The Streamlit app and the chart page (layout only) |
+| `dashboard/` | The Streamlit app, the chart page and the flag labelling page (layout only) |
 
 ## Design principles
 

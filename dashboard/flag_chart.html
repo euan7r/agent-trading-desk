@@ -1,0 +1,46 @@
+<!--
+  One candidate's chart for the labelling page. Blind on purpose: no pair, no dates, no
+  time axis, and nothing after the trigger candle, which is the last one drawn. Prices are
+  rescaled so the window opens at 100, because the price level alone would name the pair.
+  Placeholders (__BARS__, __HEIGHT__) are filled in by dashboard/label_flags.py.
+-->
+<style>
+  body { margin: 0; font-family: "Source Sans Pro", -apple-system, "Segoe UI", sans-serif; }
+  #chart { height: __HEIGHT__px; border: 1px solid #e5e7eb; border-radius: 6px; }
+  #err { display: none; padding: 12px; color: #b91c1c; font-size: 14px; }
+</style>
+<div id="chart"></div>
+<div id="err">Could not load the chart library (needs internet access to unpkg.com).</div>
+<script src="https://unpkg.com/lightweight-charts@4.2.3/dist/lightweight-charts.standalone.production.js"></script>
+<script>
+(function () {
+  const bars = __BARS__;
+  if (!window.LightweightCharts) {
+    document.getElementById("err").style.display = "block";
+    return;
+  }
+  const LC = LightweightCharts;
+  const chart = LC.createChart(document.getElementById("chart"), {
+    autoSize: true,
+    layout: { background: { color: "#ffffff" }, textColor: "#31333f" },
+    grid: { vertLines: { color: "#f3f4f6" }, horzLines: { color: "#f3f4f6" } },
+    crosshair: { mode: LC.CrosshairMode.Normal, vertLine: { labelVisible: false } },
+    timeScale: { visible: false, rightOffset: 2, fixLeftEdge: true, fixRightEdge: true },
+    handleScroll: false, handleScale: false,
+  });
+  const series = chart.addCandlestickSeries({
+    upColor: "#16a34a", downColor: "#dc2626", borderVisible: false,
+    wickUpColor: "#16a34a", wickDownColor: "#dc2626",
+    priceFormat: { type: "price", precision: 2, minMove: 0.01 },
+  });
+  // Index time, so no date ever reaches the axis or the crosshair.
+  series.setData(bars.map((b, i) => ({ time: i + 1, open: b[0], high: b[1], low: b[2], close: b[3] })));
+  chart.timeScale().fitContent();
+
+  // Clicking the chart puts focus in this frame, so hand its keystrokes to the page's shortcuts.
+  document.addEventListener("keydown", (e) => {
+    const press = window.parent.__flagKey;
+    if (press && press(e.key)) e.preventDefault();
+  });
+})();
+</script>
