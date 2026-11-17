@@ -7,6 +7,10 @@ Timeline for one pair:
    orchestrator, and the proposal must pass `RiskEngine.evaluate`, the same hard checks.
 3. From the entry bar on, every 1 hour bar is checked against the stop (bid for longs, ask for
    shorts) and the target. If both are inside one 1 hour bar the stop is assumed to have hit first.
+   A signal may also carry a deadline, and is then closed at the market price at that time.
+
+A signal can ask for a target a fixed number of R from the fill (`target_r`), which is only known
+once the entry price is, and for a maximum hold in trading days (`max_hold_days`).
 
 The gate is assumed to agree (full size): the backtest tests the technical rules alone.
 """
@@ -14,19 +18,27 @@ The gate is assumed to agree (full size): the backtest tests the technical rules
 from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
-from dataclasses import dataclass, field
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any
 
+from agent_desk import features as feat
 from agent_desk.backtest.data import Bar
 from agent_desk.backtest.rules import PairRules, RuleParams, Signal, session_ok
 from agent_desk.config import Settings
 from agent_desk.fx import pip_size, quote_to_account_rate, split
 from agent_desk.orchestrator import conviction_scale, round_units
 from agent_desk.risk import RiskEngine, size_for_risk
-from agent_desk.schemas import PortfolioSnapshot, Position, Quote, Setup, Side, TradeProposal
+from agent_desk.schemas import Candle, PortfolioSnapshot, Position, Quote, Setup, Side, TradeProposal
 
-ENTRY_WAIT_BARS = 6  # a signal waits at most one trading day of 4 hour bars for a London or New York open
+ENTRY_WAIT_BARS = 6    # a signal waits at most one trading day of 4 hour bars for a London or New York open
+LONDON_WAIT_BARS = 12  # the London open comes round once a day, so a London only entry may wait two days
+
+
+def london_open(when: datetime) -> bool:
+    """A 4 hour bar that opens inside London hours, and not Friday after 16:00 UK."""
+    return "london" in feat.active_sessions(when) and session_ok(when)
 
 
 @dataclass(frozen=True)
@@ -45,10 +57,11 @@ class Trade:
     pnl: float            # account currency
     initial_risk: float   # account currency
     r_multiple: float
-    reason: str           # stop_loss / take_profit / end_of_data
+    reason: str           # stop_loss / take_profit / time_stop / end_of_data
     conviction: float
     counter_trend: bool
     daily_atr: float
+    variant: str = ""     # the pre-registered variant this trade belongs to
 
     @property
     def year(self) -> int:
@@ -81,10 +94,17 @@ def _quotes_at(bars_by_pair: dict[str, list[Bar]], index: dict[str, list[datetim
     return out
 
 
-def resolve_exit(side: Side, stop: float, target: float, h1: list[Bar], start: int, slippage: float) -> tuple[int, float, str]:
-    """Walk 1 hour bars from `start`: (index, exit price, reason). Stop wins when both hit in one bar."""
+def resolve_exit(side: Side, stop: float, target: float, h1: list[Bar], start: int, slippage: float,
+                 deadline: datetime | None = None) -> tuple[int, float, str]:
+    """Walk 1 hour bars from `start`: (index, exit price, reason). Stop wins when both hit in one bar.
+
+    With a `deadline`, a position still open at that time is closed at the market (bid for longs,
+    ask for shorts) on the first bar at or after it.
+    """
     for j in range(start, len(h1)):
         b = h1[j]
+        if deadline is not None and b.time >= deadline:
+            return j, (b.bid[3] if side is Side.LONG else b.ask[3]), "time_stop"
         if side is Side.LONG:
             lo, hi = b.bid[2], b.bid[1]  # a long is closed at the bid
             if lo <= stop:
@@ -110,6 +130,7 @@ def run_backtest(
     params: RuleParams | None = None,
     start: datetime | None = None,
     end: datetime | None = None,
+    rules_factory: Callable[[str, list[Candle]], Any] | None = None,
 ) -> Result:
     """Run the rules on every pair over [start, end) and simulate the trades. Pure function of its inputs."""
     s = settings
@@ -120,7 +141,9 @@ def run_backtest(
     equity = s.account.starting_equity
     h4_index = {p: [b.time for b in bars] for p, bars in h4.items()}
     h1_index = {p: [b.time for b in bars] for p, bars in h1.items()}
-    rules = {p: PairRules(p, [b.mid for b in daily[p]], params, s.features) for p in pairs}
+    make_rules = rules_factory or (lambda pair, mids: PairRules(pair, mids, params, s.features))
+    rules = {p: make_rules(p, [b.mid for b in daily[p]]) for p in pairs}
+    daily_times = {p: [b.time for b in daily[p]] for p in pairs}
     open_until: dict[str, datetime] = {}       # pair -> exit time of its open trade
     open_positions: dict[str, Position] = {}
     pending_exits: list[tuple[datetime, Trade]] = []
@@ -150,13 +173,17 @@ def run_backtest(
             continue
         # enter at the next 4 hour open that falls in London or New York hours (never Asia only, never
         # Friday after 16:00 UK); a trigger that closes overnight waits, at most `ENTRY_WAIT_BARS` bars
-        nxt = next((h4[pair][k] for k in range(i + 1, min(i + 1 + ENTRY_WAIT_BARS, len(h4[pair])))
-                    if session_ok(h4[pair][k].time)), None)
+        ok = london_open if signal.entry_session == "london" else session_ok
+        wait = ENTRY_WAIT_BARS if signal.entry_session == "trading" else LONDON_WAIT_BARS
+        nxt = next((h4[pair][k] for k in range(i + 1, min(i + 1 + wait, len(h4[pair])))
+                    if ok(h4[pair][k].time)), None)
         if nxt is None:
-            result.rejected.append(Rejected(signal, "no London or New York open to enter in"))
+            result.rejected.append(Rejected(signal, f"no {signal.entry_session} open to enter in"))
             continue
         slip = s.execution.slippage_pips * pip_size(pair)
         entry = nxt.ask[0] + slip if signal.side is Side.LONG else nxt.bid[0] - slip
+        if signal.target_r is not None:  # a fixed R target can only be placed once the fill is known
+            signal = replace(signal, target=entry + signal.side.sign * signal.target_r * abs(entry - signal.stop))
         if (signal.side is Side.LONG and not (signal.stop < entry < signal.target)) or (
                 signal.side is Side.SHORT and not (signal.target < entry < signal.stop)):
             result.rejected.append(Rejected(signal, "price moved through a level before the entry"))
@@ -190,13 +217,17 @@ def run_backtest(
         if j >= len(h1[pair]):
             result.rejected.append(Rejected(signal, "no 1 hour bars after entry"))
             continue
-        k, exit_px, reason = resolve_exit(signal.side, signal.stop, signal.target, h1[pair], j, slip)
+        deadline = None
+        if signal.max_hold_days is not None:
+            d = bisect_right(daily_times[pair], nxt.time) - 1 + signal.max_hold_days
+            deadline = daily_times[pair][d] if d < len(daily_times[pair]) else None
+        k, exit_px, reason = resolve_exit(signal.side, signal.stop, signal.target, h1[pair], j, slip, deadline)
         exit_time = h1[pair][k].time
         pnl = (exit_px - entry) * units * signal.side.sign * conv
         risk = abs(entry - signal.stop) * units * conv
         trade = Trade(pair, signal.setup, signal.side, signal.time, nxt.time, exit_time, entry, exit_px, signal.stop,
                       signal.target, units, pnl, risk, pnl / risk if risk else 0.0, reason, signal.conviction,
-                      signal.counter_trend, signal.daily_atr)
+                      signal.counter_trend, signal.daily_atr, signal.variant)
         open_until[pair] = exit_time
         open_positions[pair] = Position(instrument=pair, units=signal.side.sign * units, avg_price=entry,
                                         stop_loss=signal.stop, take_profit=signal.target, opened_at=nxt.time)

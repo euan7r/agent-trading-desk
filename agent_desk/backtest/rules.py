@@ -79,6 +79,10 @@ class Signal:
     daily_atr: float
     counter_trend: bool
     note: str = ""
+    variant: str = ""                  # which pre-registered variant produced it, for attribution
+    target_r: float | None = None      # when set, the target is this many R from the actual entry price
+    max_hold_days: int | None = None   # trading days before the position is closed at that day's close
+    entry_session: str = "trading"     # "trading" = London or New York; "london" = the London open only
 
 
 # ---------------------------------------------------------------- daily picture

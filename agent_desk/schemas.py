@@ -42,6 +42,7 @@ class Setup(StrEnum):
     """Which playbook strategy a view or trade belongs to. Performance is measured per setup."""
 
     PIN_BAR_REJECTION = "pin_bar_rejection"
+    PIN_BAR_SIMPLE = "pin_bar_simple"  # backtest only: the stripped down daily pin bar study
     FAKEOUT = "fakeout"
     TREND_CONTINUATION = "trend_continuation"
     MACRO_ONLY = "macro_only"  # set by the desk for trades the gate let through on macro alone
