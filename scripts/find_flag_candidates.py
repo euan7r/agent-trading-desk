@@ -25,8 +25,16 @@ def main(argv: list[str]) -> int:
     online = "--online" in argv
     feed = OandaFeed(load_settings()) if online else None
     history = History.open(feed=feed, offline=not online)
-    payload = cand.build(history)
-    path = cand.write(payload)
+
+    if "--bulls" in argv:
+        # Batch two: every bull candidate the first batch did not take, in round robin order
+        # over pair and year, so stopping part way through still leaves an even sample.
+        already = {c["id"] for c in cand.read()["candidates"]} if cand.CANDIDATES_FILE.exists() else set()
+        payload = cand.build(history, size=None, directions=(cand.BULL,), exclude=already, shuffle=False)
+        path = cand.write(payload, cand.LABELS_DIR / "candidates_bulls.json")
+    else:
+        payload = cand.build(history)
+        path = cand.write(payload)
 
     print(f"{payload['found']} loose candidates in {payload['period'][0]} to {payload['period'][1]}, "
           f"{payload['sampled']} sampled")

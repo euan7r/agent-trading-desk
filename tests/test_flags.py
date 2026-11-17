@@ -294,7 +294,7 @@ def page(tmp_path, monkeypatch):
     }
     path = tmp_path / "candidates.json"
     cand.write(payload, path)
-    monkeypatch.setenv("DESK_FLAG_CANDIDATES", str(path))
+    monkeypatch.setenv("DESK_FLAG_CANDIDATES", str(tmp_path))  # the whole folder: every batch in it
     monkeypatch.setenv("DESK_FLAG_LABELS", str(tmp_path / "flag_labels.csv"))
     monkeypatch.setenv("DESK_FLAG_ADDED", str(tmp_path / "added_flags.csv"))
     st_mod.cache_data.clear()
@@ -347,3 +347,76 @@ def test_a_finished_run_resumes_at_the_end(page):
     at = run(page)
     assert at.session_state["index"] == 3
     assert any("Every candidate has an answer" in str(el.value) for el in at.success)
+
+
+# ---------------------------------------------------------------- a second batch
+
+
+def payload_of(ids, direction=cand.BULL):
+    return {"generated": "2026-01-01T00:00:00+00:00", "window_bars": 80, "granularity": "H4",
+            "period": ["2014-01-01", "2021-01-01"], "seed": 7, "found": len(ids), "sampled": len(ids),
+            "thresholds": {}, "found_by_cell": {},
+            "candidates": [{"id": i, "pair": "EUR_USD", "direction": direction,
+                            "trigger_time": "2016-03-01T06:00:00+00:00", "year": 2016, "pole_bars": 4,
+                            "flag_bars": 3, "pole_atr": 2.0, "retrace": 0.3, "digits": 5,
+                            "candles": [[1.0, 1.001, 0.999, 1.0]] * 40} for i in ids]}
+
+
+def test_batches_are_read_in_order_and_never_twice(tmp_path):
+    cand.write(payload_of(["a", "b"]), tmp_path / "candidates.json")
+    cand.write(payload_of(["b", "c"]), tmp_path / "candidates_bulls.json")  # b overlaps on purpose
+    merged = cand.read_all(tmp_path)
+    assert [c["id"] for c in merged["candidates"]] == ["a", "b", "c"]
+    assert [c["batch"] for c in merged["candidates"]] == ["candidates", "candidates", "candidates_bulls"]
+    assert merged["batches"] == ["candidates.json", "candidates_bulls.json"]
+    assert merged["sampled"] == 3
+
+
+def test_reading_a_folder_with_no_batches_says_so(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        cand.read_all(tmp_path)
+
+
+def test_a_second_batch_can_ask_for_one_direction_and_skip_what_is_done():
+    pool = (made("EUR_USD", 2014, cand.BULL, 6) + made("EUR_USD", 2014, cand.BEAR, 6)
+            + made("GBP_USD", 2014, cand.BULL, 6))
+    done = {pool[0].id, pool[1].id}
+    kept = [c for c in pool if c.direction == cand.BULL and c.id not in done]
+    picked = cand.stratified_sample(kept, len(kept), cand.SEED, shuffle=False)
+    assert len(picked) == 10
+    assert all(c.direction == cand.BULL for c in picked)
+    assert not {c.id for c in picked} & done
+
+
+def test_an_unshuffled_batch_stays_even_if_labelling_stops_early():
+    pool = made("EUR_USD", 2014, cand.BULL, 20) + made("GBP_USD", 2014, cand.BULL, 20)
+    picked = cand.stratified_sample(pool, len(pool), cand.SEED, shuffle=False)
+    for stop in (4, 10, 30):
+        pairs = {}
+        for c in picked[:stop]:
+            pairs[c.pair] = pairs.get(c.pair, 0) + 1
+        assert max(pairs.values()) - min(pairs.values()) <= 1
+
+
+@pytest.mark.skipif(not (cand.LABELS_DIR / "candidates_bulls.json").exists(), reason="no second batch yet")
+def test_the_committed_second_batch_is_bulls_the_first_one_missed():
+    first = {c["id"] for c in cand.read()["candidates"]}
+    second = cand.read(cand.LABELS_DIR / "candidates_bulls.json")
+    assert second["directions"] == [cand.BULL]
+    assert second["ordered"] == "round robin over the cells"
+    rows = second["candidates"]
+    assert rows and all(r["direction"] == cand.BULL for r in rows)
+    assert not {r["id"] for r in rows} & first
+    assert len({r["id"] for r in rows}) == len(rows)
+
+
+def test_the_page_walks_on_into_a_second_batch(page):
+    cand.write(payload_of(["later-1", "later-2"]), page / "candidates_bulls.json")
+    store = LabelStore(page / "flag_labels.csv", page / "added_flags.csv")
+    for i in (1, 2, 3):
+        store.save(label(f"EUR_USD-2016030{i}T0600Z-bull", "take"))
+    st_mod.cache_data.clear()
+    at = run(page)
+    assert at.session_state["index"] == 3  # the first batch is done, so it carries on into the second
+    assert "3 of 5 answered" in at.progress[0].text
+    assert not at.success  # not finished: there are two more to do

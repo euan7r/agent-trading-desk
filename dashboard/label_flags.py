@@ -37,16 +37,24 @@ CHART_HEIGHT = 520
 SHORTCUTS = {"take": "T", "reject": "R", "unsure": "U"}
 
 # The real files, unless the tests point somewhere else.
-CANDIDATES = Path(os.environ.get("DESK_FLAG_CANDIDATES") or cand.CANDIDATES_FILE)
+CANDIDATES = Path(os.environ["DESK_FLAG_CANDIDATES"]) if os.environ.get("DESK_FLAG_CANDIDATES") else None
 LABELS = Path(os.environ.get("DESK_FLAG_LABELS") or lbl.LABELS_FILE)
 ADDED = Path(os.environ.get("DESK_FLAG_ADDED") or lbl.ADDED_FILE)
 
 st.set_page_config(page_title="Flag labelling", page_icon="🏳️", layout="wide")
 
 
+def batch_files() -> list[Path]:
+    """Every batch of candidates, first batch first. The tests may name one file or another folder."""
+    if CANDIDATES is None:
+        return cand.batches()
+    return cand.batches(CANDIDATES) if CANDIDATES.is_dir() else [CANDIDATES]
+
+
 @st.cache_data(show_spinner=False)
-def load(path: str, mtime: float) -> dict:
-    return cand.read(Path(path))
+def load(stamps: tuple[tuple[str, float], ...]) -> dict:
+    """All the batches as one set. The stamps are only there to retire the cache when a file changes."""
+    return cand.read_all(files=[Path(name) for name, _ in stamps])
 
 
 def store() -> LabelStore:
@@ -142,11 +150,12 @@ def missed_form() -> None:
 
 # ---------------------------------------------------------------- the page
 
-if not CANDIDATES.exists():
-    st.error(f"No candidates at {CANDIDATES}. Run: python scripts/find_flag_candidates.py")
+files = [p for p in batch_files() if p.exists()]
+if not files:
+    st.error("No candidates in data/labels. Run: python scripts/find_flag_candidates.py")
     st.stop()
 
-payload = load(str(CANDIDATES), CANDIDATES.stat().st_mtime)
+payload = load(tuple((str(p), p.stat().st_mtime) for p in files))
 candidates = payload["candidates"]
 order = [c["id"] for c in candidates]
 answers = store().read()

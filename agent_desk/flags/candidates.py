@@ -186,12 +186,17 @@ def find_candidates(bars: list[Bar], pair: str, start: date = START, end: date =
 # ---------------------------------------------------------------- sampling and the file
 
 
-def stratified_sample(candidates: list[Candidate], size: int = SAMPLE_SIZE, seed: int = SEED) -> list[Candidate]:
+def stratified_sample(candidates: list[Candidate], size: int = SAMPLE_SIZE, seed: int = SEED,
+                      shuffle: bool = True) -> list[Candidate]:
     """Up to `size` candidates spread as evenly as the cells allow over pair, year and direction.
 
     One is taken from each cell in turn until the quota is met, so a thin cell never
-    starves a fat one and a fat one never dominates. The result is then shuffled, so the
-    labelling order does not march through one pair and year at a time.
+    starves a fat one and a fat one never dominates.
+
+    With `shuffle` the result is then shuffled, so the labelling order does not march
+    through one pair and year at a time. Without it the round robin order survives, which
+    is what a batch meant to be labelled until boredom wants: stop anywhere and what you
+    have answered is still spread evenly over the cells.
     """
     rng = random.Random(seed)
     cells: dict[tuple[str, int, str], list[Candidate]] = {}
@@ -209,7 +214,8 @@ def stratified_sample(candidates: list[Candidate], size: int = SAMPLE_SIZE, seed
                 break
             if cells[k]:
                 picked.append(cells[k].pop())
-    rng.shuffle(picked)
+    if shuffle:
+        rng.shuffle(picked)
     return picked
 
 
@@ -226,8 +232,13 @@ def digits_for(pair: str) -> int:
 
 
 def build(history: History, pairs: list[str] | None = None, start: date = START, end: date = END,
-          size: int = SAMPLE_SIZE, seed: int = SEED) -> dict[str, Any]:
-    """Find, sample and pack the candidates, each carrying the candles the labeller will see."""
+          size: int | None = SAMPLE_SIZE, seed: int = SEED, directions: tuple[str, ...] = (BULL, BEAR),
+          exclude: set[str] | None = None, shuffle: bool = True) -> dict[str, Any]:
+    """Find, sample and pack the candidates, each carrying the candles the labeller will see.
+
+    `directions` and `exclude` are what makes a second batch possible: ask for the bulls the
+    first batch did not take, and nothing already labelled comes round again.
+    """
     pairs = pairs or PAIRS
     found: list[Candidate] = []
     bars_by_pair: dict[str, list[Bar]] = {}
@@ -235,7 +246,8 @@ def build(history: History, pairs: list[str] | None = None, start: date = START,
         bars_by_pair[pair] = history.bars(pair, "H4", start, end)
         found += find_candidates(bars_by_pair[pair], pair, start, end)
 
-    picked = stratified_sample(found, size, seed)
+    pool = [c for c in found if c.direction in directions and c.id not in (exclude or set())]
+    picked = stratified_sample(pool, len(pool) if size is None else size, seed, shuffle)
     digits = {p: digits_for(p) for p in pairs}
     packed = []
     for c in picked:
@@ -258,6 +270,9 @@ def build(history: History, pairs: list[str] | None = None, start: date = START,
         "period": [start.isoformat(), end.isoformat()],
         "seed": seed,
         "found": len(found),
+        "pool": len(pool),
+        "directions": list(directions),
+        "ordered": "round robin over the cells" if not shuffle else "shuffled",
         "sampled": len(packed),
         "thresholds": {
             "atr_period": ATR_PERIOD, "pole_bars": [POLE_BARS.start, POLE_BARS.stop - 1],
@@ -278,6 +293,37 @@ def write(payload: dict[str, Any], path: Path = CANDIDATES_FILE) -> Path:
 
 def read(path: Path = CANDIDATES_FILE) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+def batches(directory: Path | None = None) -> list[Path]:
+    """Every candidate file, first batch first. `candidates.json` sorts before `candidates_*.json`."""
+    return sorted((directory or LABELS_DIR).glob("candidates*.json"))
+
+
+def read_all(directory: Path | None = None, files: list[Path] | None = None) -> dict[str, Any]:
+    """Every batch as one set, in batch order, with any id that appears twice kept once.
+
+    A second batch is simply another file: the labelling page reads them all and carries on
+    into the new one once the first is answered.
+    """
+    files = files if files is not None else batches(directory)
+    if not files:
+        raise FileNotFoundError(f"no candidate files in {directory or LABELS_DIR}")
+    merged: dict[str, Any] = {}
+    rows: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for path in files:
+        payload = read(path)
+        merged = merged or dict(payload)
+        for row in payload["candidates"]:
+            if row["id"] in seen:
+                continue
+            seen.add(row["id"])
+            rows.append(dict(row, batch=path.stem))
+    merged["candidates"] = rows
+    merged["sampled"] = len(rows)
+    merged["batches"] = [p.name for p in files]
+    return merged
 
 
 def rescale(candles: list[list[float]], base: float = 100.0) -> list[list[float]]:

@@ -178,9 +178,13 @@ Before any flag rule is backtested, the detector is taught what Euan actually me
 Phase 1 produces the answers; it never looks at a trade outcome.
 
 ```
-python scripts/find_flag_candidates.py      # writes data/labels/candidates.json
-streamlit run dashboard/label_flags.py      # label them by eye, http://localhost:8501
+python scripts/find_flag_candidates.py          # writes data/labels/candidates.json
+python scripts/find_flag_candidates.py --bulls  # batch two: every bull the first batch missed
+streamlit run dashboard/label_flags.py          # label them by eye, http://localhost:8501
 ```
+
+The page reads every `data/labels/candidates*.json` as one set, first batch first, and resumes at the
+first unanswered one, so a new batch is just another file.
 
 The finder is deliberately loose: a pole of 3 to 10 four hour bars at least 1.5 ATR tall and
 mostly one way, then 3 to 12 bars of consolidation that neither gives back more than 70% of the
