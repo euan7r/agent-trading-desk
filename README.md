@@ -149,6 +149,29 @@ The report is written to `reports/backtest_stage_a.md`.
 - **No lookahead**: a test changes every bar after a cut and checks that no signal before the cut moves.
 - **Evaluation** (`evaluate.py`): fixed periods, by setup, pair and year, against a random entry baseline with the same stops, targets and sizing. The 2024+ holdout only runs with `--use-holdout` and appends to `reports/holdout_uses.log` and the event log.
 
+## Pin bar study (v2)
+
+A separate, simpler study on the same engine: is a daily pin bar worth anything on its own? Stage A read the playbook's pin bar rule literally and it almost never triggered, so this strips the idea back.
+
+```
+python -m agent_desk.backtest pin        # writes reports/backtest_pin_v2.md
+```
+
+The pin: a daily candle (17:00 New York close) whose wick is at least 2/3 of its range with the close in the opposite third. Entry at the next London 4 hour open, stop beyond the wick extreme by the spread, target a fixed R multiple of the realised risk. Costs, sizing and the hard risk checks come from the engine, which is the live desk's own code.
+
+Four variants, fixed before the numbers were seen and all reported:
+
+| | Filter |
+|---|---|
+| A | any pin (baseline) |
+| B | the wick swept the previous day's extreme and the candle closed back inside its range |
+| C | the pin points the same way as the daily EMA 50 slope |
+| D | the wick reached a confirmed daily swing level from the last 60 days |
+
+Each runs at 3R, 4R and 5R, with and without a 20 trading day maximum hold: 24 configurations per period. **4R with no time stop is the primary result**; the rest are sensitivity checks, not a menu to pick a winner from. Periods are in sample 2014 to 2020 and walk forward 2021 to 2023. The 2024 onwards holdout is not touched by this study.
+
+Every result carries the standard error of its average R, a t statistic and a 10,000 sample percentile bootstrap interval, alongside the win rate it would need just to break even after costs. An interval that includes zero is labelled **not distinguishable from noise**, which is the honest answer for most of these results.
+
 ## Setup attribution
 
 Every trade is tagged with the strategy it came from, so performance can be measured per setup.
@@ -185,6 +208,8 @@ Per setup it prints the number of trades, win rate, average R, expectancy (accou
 | `agent_desk/state.py` | Persists the book so restarts lose nothing |
 | `agent_desk/storage.py` | SQLite event log, data cache, raw inputs per cycle |
 | `agent_desk/run.py`, `agent_desk/report.py` | CLI and the cycle report |
+| `agent_desk/backtest/pin_rules.py` | The simple pin bar and its four pre-registered variant filters |
+| `agent_desk/backtest/significance.py` | Standard error, t statistic, bootstrap intervals, breakeven win rate |
 | `agent_desk/analysis/` | Everything the dashboard calculates: performance and benchmarks, trade reasoning chains, activity, costs, chart data, cached data sources, the chart's local JSON endpoint |
 | `dashboard/` | The Streamlit app and the chart page (layout only) |
 
