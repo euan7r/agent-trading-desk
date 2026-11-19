@@ -186,6 +186,16 @@ streamlit run dashboard/label_flags.py          # label them by eye, http://loca
 The page reads every `data/labels/candidates*.json` as one set, first batch first, and resumes at the
 first unanswered one, so a new batch is just another file.
 
+```
+streamlit run dashboard/label_levels.py         # point at the level, on every chart you ticked one
+```
+
+Phase 1 found that the level break is what Euan is judging and that the detector cannot tell his
+levels from any other pivot, so this page asks him directly: the same blind chart, and a click on the
+candle that makes the level. The pick is stored as a bar and an anchor, not just a price
+(`data/labels/level_picks.csv`), so age, prior reactions and whether it is the window's extreme all
+become computable. Reactions to the level can be clicked in too.
+
 The finder is deliberately loose: a pole of 3 to 10 four hour bars at least 1.5 ATR tall and
 mostly one way, then 3 to 12 bars of consolidation that neither gives back more than 70% of the
 pole nor runs more than 25% past it. Over 2014 to 2020 on EUR_USD, GBP_USD and USD_JPY it finds

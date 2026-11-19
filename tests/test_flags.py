@@ -11,6 +11,7 @@ import pytest
 from agent_desk.backtest.data import Bar
 from agent_desk.flags import candidates as cand
 from agent_desk.flags import labels as lbl
+from agent_desk.flags import levels as lvl
 from agent_desk.flags.labels import Label, LabelStore, parse_uk_time
 
 START = datetime(2016, 1, 4, tzinfo=timezone.utc)
@@ -473,3 +474,104 @@ def test_bear_setups_only_appear_when_asked(page):
     assert "3 candidates in this pass" in " ".join(str(c.value) for c in at.caption)
     next(c for c in at.checkbox if c.label == "Include bear setups").check().run()
     assert "4 candidates in this pass" in " ".join(str(c.value) for c in at.caption)
+
+
+# ---------------------------------------------------------------- pointing at the level
+
+
+def pick(cid="a", no=1, bar=10, anchor="high", price=1.2345, reactions=()):
+    return lvl.Pick(candidate_id=cid, pair="EUR_USD", direction="bull",
+                    trigger_time="2016-03-01T06:00:00+00:00", level_no=no, bar_index=bar,
+                    anchor=anchor, price=price, reactions=reactions)
+
+
+def test_the_level_price_comes_from_the_candle_it_was_anchored_to():
+    window = [[1.0, 1.5, 0.5, 1.2], [1.2, 1.6, 1.1, 1.3]]
+    assert lvl.price_at(window, 0, "high") == 1.5
+    assert lvl.price_at(window, 0, "low") == 0.5
+    assert lvl.price_at(window, 1, "close") == 1.3
+    with pytest.raises(ValueError):
+        lvl.price_at(window, 0, "middle")
+    with pytest.raises(IndexError):
+        lvl.price_at(window, 5, "high")
+
+
+def test_a_long_points_at_a_high_and_a_short_at_a_low():
+    assert lvl.default_anchor("bull") == "high"
+    assert lvl.default_anchor("bear") == "low"
+
+
+def test_a_pick_is_saved_and_a_correction_replaces_it(tmp_path):
+    s = lvl.PickStore(tmp_path / "level_picks.csv")
+    s.save([pick(bar=10, reactions=(3, 7))], "a")
+    rows = s.read()
+    assert len(rows) == 1 and rows[0]["bar_index"] == "10" and rows[0]["reactions"] == "3 7"
+
+    s.save([pick(bar=22)], "a")  # second thoughts about the same chart
+    assert [r["bar_index"] for r in s.read()] == ["22"]
+
+    s.save([pick(bar=22), pick(no=2, bar=40)], "a")  # two levels on one chart
+    assert sorted(r["level_no"] for r in s.read()) == ["1", "2"]
+    assert len(s.by_candidate()["a"]) == 2
+
+
+def test_a_chart_with_no_level_to_point_at_is_remembered_as_looked_at(tmp_path):
+    s = lvl.PickStore(tmp_path / "level_picks.csv")
+    s.skip("a")
+    assert s.done() == {"a"}
+    assert s.read()[0]["bar_index"] == "-1"  # looked at, nothing pointed at
+    assert s.resume_at(["a", "b"]) == 1
+
+
+def test_pointing_resumes_where_it_stopped(tmp_path):
+    s = lvl.PickStore(tmp_path / "level_picks.csv")
+    assert s.resume_at(["a", "b", "c"]) == 0
+    s.save([pick(cid="a")], "a")
+    s.save([pick(cid="c")], "c")
+    assert s.resume_at(["a", "b", "c"]) == 1  # the gap, not the end
+
+
+def test_only_the_charts_he_ticked_a_level_on_are_queued():
+    rows = [{"id": "a", "direction": cand.BULL}, {"id": "b", "direction": cand.BULL},
+            {"id": "c", "direction": cand.BEAR}]
+    answers = {"a": {"broke_level": "true"}, "b": {"broke_level": "false"},
+               "c": {"broke_level": "true"}}
+    assert [c["id"] for c in lvl.queue(rows, answers)] == ["a"]  # b has no level, c is a short
+    assert [c["id"] for c in lvl.queue(rows, answers, directions=(cand.BULL, cand.BEAR))] == ["a", "c"]
+
+
+LEVELS_APP = str(Path(__file__).resolve().parent.parent / "dashboard" / "label_levels.py")
+
+
+@pytest.fixture
+def levels_page(page, monkeypatch):
+    """The pointing page over two charts whose level box was ticked."""
+    store = LabelStore(page / "flag_labels.csv", page / "added_flags.csv")
+    for i in (1, 2, 3):
+        store.save(Label(candidate_id=f"EUR_USD-2016030{i}T0600Z-bull", pair="EUR_USD", direction="bull",
+                         trigger_time=f"2016-03-0{i}T06:00:00+00:00", answer="take",
+                         broke_level=i < 3))  # the third one had no level
+    monkeypatch.setenv("DESK_FLAG_PICKS", str(page / "level_picks.csv"))
+    st_mod.cache_data.clear()
+    yield page
+    st_mod.cache_data.clear()
+
+
+def test_the_pointing_page_queues_only_the_ticked_charts(levels_page):
+    at = AppTest.from_file(LEVELS_APP, default_timeout=30).run()
+    assert not at.exception
+    assert "0 of 2 pointed at" in at.progress[0].text  # the third is not in the queue
+    assert any("1 of 2" in str(el.value) for el in at.subheader)
+    save = next(b for b in at.button if b.label == "Save and next")
+    assert save.disabled  # nothing has been pointed at yet
+    words = " ".join(str(getattr(el, "value", "")) for el in at.caption)
+    assert "EUR_USD" not in words and "2016" not in words  # still blind
+
+
+def test_a_chart_with_nothing_to_point_at_moves_on(levels_page):
+    at = AppTest.from_file(LEVELS_APP, default_timeout=30).run()
+    next(b for b in at.button if b.label == "No level to point at").click().run()
+    store = lvl.PickStore(levels_page / "level_picks.csv")
+    assert store.done() == {"EUR_USD-20160301T0600Z-bull"}
+    assert at.session_state["index"] == 1
+    assert "1 of 2 pointed at" in at.progress[0].text
