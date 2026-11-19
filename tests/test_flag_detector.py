@@ -7,9 +7,9 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from agent_desk.flags import tune
+from agent_desk.flags import ticks, tune
 from agent_desk.flags.candidates import BEAR, BULL
-from agent_desk.flags.detector import Params, as_candles, detect, takes
+from agent_desk.flags.detector import LevelParams, Params, as_candles, detect, takes
 from agent_desk.flags.tune import Item, Score
 
 START = datetime(2016, 1, 4, tzinfo=timezone.utc)
@@ -275,3 +275,66 @@ def test_the_reshuffle_test_is_deterministic():
     first = tune.null_best_mcc(train, runs=20, seed=3, params_list=small)[0]
     again = tune.null_best_mcc(train, runs=20, seed=3, params_list=small)[0]
     assert first == again
+
+
+# ---------------------------------------------------------------- the tick boxes
+
+
+def ticked(direction: str, answer: str, rows, when: datetime, **boxes) -> Item:
+    base = item(direction, answer, rows, when)
+    return Item(id=base.id, pair=base.pair, direction=base.direction, trigger_time=base.trigger_time,
+                answer=base.answer, candles=base.candles, batch="candidates_bulls",
+                ticks={k: boxes.get(k, False) for k in ("broke_level", "retest", "pin_at_end")})
+
+
+def test_the_first_batch_is_left_out_of_the_tick_analysis():
+    early = item(BULL, "take", rows_flat(40), START)  # answered before the boxes existed
+    late = ticked(BULL, "take", rows_flat(40), START, broke_level=True)
+    assert [i.id for i in ticks.ticked_items([early, late])] == [late.id]
+
+
+def test_a_tick_that_always_goes_with_a_take_correlates_perfectly():
+    items = [ticked(BULL, "take", rows_flat(40), START + timedelta(days=i), broke_level=True) for i in range(5)]
+    items += [ticked(BULL, "reject", rows_flat(40), START + timedelta(days=10 + i)) for i in range(5)]
+    split = ticks.split_by_tick(items, "broke_level")
+    assert (split.ticked, split.ticked_takes, split.unticked, split.unticked_takes) == (5, 5, 5, 0)
+    assert split.rate_ticked == 1.0 and split.rate_unticked == 0.0
+    assert split.correlation == pytest.approx(1.0)
+
+
+def test_a_tick_that_says_nothing_correlates_with_nothing():
+    items = [ticked(BULL, "take" if i % 2 else "reject", rows_flat(40), START + timedelta(days=i),
+                    broke_level=True) for i in range(8)]
+    assert ticks.split_by_tick(items, "broke_level").correlation == 0.0
+
+
+def test_the_interval_stays_inside_zero_and_one():
+    lo, hi = ticks.wilson(10, 10)
+    assert 0 < lo < 1 and hi <= 1.0
+    assert ticks.wilson(0, 0) == (0.0, 0.0)
+    lo, hi = ticks.wilson(1, 100)
+    assert lo >= 0.0
+
+
+def test_the_detector_is_compared_with_his_ticks_one_for_one():
+    items = [ticked(BULL, "take", bull_window(), START, broke_level=True),
+             ticked(BULL, "reject", rows_flat(60), START + timedelta(days=1))]
+    seen = ticks.seen_by_detector(items, LOOSE)
+    assert set(seen) == {"broke_level", "retest", "pin_at_end"}
+    for agreement in seen.values():
+        assert agreement.total == len(items)
+
+
+def test_the_level_grid_is_fixed():
+    grid = ticks.level_grid()
+    assert len(grid) == 81
+    assert len({(g.side_bars, g.min_prominence_atr, g.min_age_bars, g.min_touches) for g in grid}) == 81
+
+
+def test_a_stricter_level_can_only_find_fewer_levels():
+    rows = bull_window()
+    loose = detect(candles(rows), len(rows) - 1, BULL, LOOSE)
+    strict = Params(min_pole_atr=1.5, min_pole_efficiency=0.5, max_flag_range=0.75, max_retrace=0.70,
+                    level=LevelParams(side_bars=4, min_prominence_atr=3.0, min_age_bars=40, min_touches=3))
+    assert loose.broke_level
+    assert not detect(candles(rows), len(rows) - 1, BULL, strict).broke_level

@@ -14,14 +14,14 @@ from __future__ import annotations
 import csv
 import json
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from itertools import product
 from pathlib import Path
 
-from agent_desk.flags.candidates import CANDIDATES_FILE
+from agent_desk.flags.candidates import CANDIDATES_FILE, read_all
 from agent_desk.flags.detector import Params, as_candles, detect
-from agent_desk.flags.labels import LABELS_FILE
+from agent_desk.flags.labels import LABELS_FILE, TICKS
 from agent_desk.schemas import Candle
 
 TRAIN_FRACTION = 0.7
@@ -38,6 +38,8 @@ class Item:
     trigger_time: datetime
     answer: str
     candles: tuple[Candle, ...]
+    batch: str = "candidates"
+    ticks: dict[str, bool] = field(default_factory=dict)
 
     @property
     def wanted(self) -> bool:
@@ -48,9 +50,10 @@ class Item:
         return len(self.candles) - 1
 
 
-def load_items(candidates_path: Path = CANDIDATES_FILE, labels_path: Path = LABELS_FILE) -> list[Item]:
-    """Every answered candidate, oldest trigger first. Unsure answers are left out."""
-    payload = json.loads(candidates_path.read_text(encoding="utf-8"))
+def load_items(candidates_path: Path | None = None, labels_path: Path = LABELS_FILE) -> list[Item]:
+    """Every answered candidate from every batch, oldest trigger first. Unsure answers are left out."""
+    payload = (json.loads(candidates_path.read_text(encoding="utf-8")) if candidates_path
+               else read_all(CANDIDATES_FILE.parent))
     windows = {c["id"]: c for c in payload["candidates"]}
     with labels_path.open(newline="", encoding="utf-8") as fh:
         rows = list(csv.DictReader(fh))
@@ -62,7 +65,9 @@ def load_items(candidates_path: Path = CANDIDATES_FILE, labels_path: Path = LABE
             continue
         when = datetime.fromisoformat(c["trigger_time"])
         items.append(Item(id=c["id"], pair=c["pair"], direction=c["direction"], trigger_time=when,
-                          answer=row["answer"], candles=tuple(as_candles(c["candles"], when))))
+                          answer=row["answer"], batch=c.get("batch", "candidates"),
+                          ticks={k: row.get(k) == "true" for k in TICKS},
+                          candles=tuple(as_candles(c["candles"], when))))
     items.sort(key=lambda i: (i.trigger_time, i.id))
     return items
 

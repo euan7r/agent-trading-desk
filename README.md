@@ -214,17 +214,18 @@ broke, a retest of that level and a pin on the trigger bar, all from completed b
 thresholds are tuned on the first 70% of the answers by trigger date and scored once on the last
 30%. Trade outcomes are not used at any point in phase 1.
 
-**The result, as of the 200 labelled candidates: it does not work.** The best of 405 threshold
-combinations correlates +0.11 with Euan's answers on the held back years, and reshuffling his
-answers at random beats that more often than not — the search found noise. One thing does predict
-his answers, and it is not a shape: he took 61% of the bull candidates and 9% of the bear ones, and
-"take every bull" correlates +0.60 on the same held back years.
+**The result, after 703 labelled candidates, 603 of them bulls: the level break is the decision.**
+On the 430 bulls answered with the tick boxes in use, Euan took 99% of the ones where he ticked *pole
+broke a level* and 5% of the ones where he did not — a correlation of +0.92 with his own answer, far
+stronger than anything the 405 threshold combinations found. The shape fit does now beat its noise
+bar (+0.16 on the held back years, 64% precision against a 39% base rate), but it takes only 11 of
+150 candidates, so it is a tiebreak rather than a rule.
 
-That asymmetry is real — bear flags genuinely look worse to Euan — so each direction was also fitted
-on its own. Neither clears the bar: bulls reach +0.16 on their held back half where the reshuffle
-test puts the bar at +0.37, and bears, on 8 takes in 86 answers, go from +0.36 on the half they were
-tuned on to -0.06 on the half they were not. The honest reading is that 156 answers are not enough
-for a 405 combination search, not that the thresholds are wrong.
+The detector does not yet see the levels he sees: its test fires on 401 of those 430 where he ticks
+140, and his are nearly a subset of its own. Eighty one stricter definitions were tried — bigger
+pivots, older ones, more prominent ones, ones price had returned to — and the best reaches +0.19.
+Teaching it which levels matter is where phase 2 starts.
+
 `reports/flag_calibration.md` has the full numbers and example charts of every match, miss and false
 alarm.
 

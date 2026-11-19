@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from agent_desk.config import PROJECT_ROOT
-from agent_desk.flags import charts, tune
+from agent_desk.flags import charts, ticks, tune
 from agent_desk.flags.detector import Params, detect
 from agent_desk.flags.tune import Item, Score
 
@@ -66,8 +66,10 @@ def example_block(items: list[Item], params: Params, kind: str, slug: str, image
     return "\n".join(lines)
 
 
-def build(items: list[Item] | None = None, report: Path = REPORT, images: Path = IMAGES) -> Path:
-    items = items if items is not None else tune.load_items()
+def build(items: list[Item] | None = None, report: Path = REPORT, images: Path = IMAGES,
+          direction: str = "bull") -> Path:
+    everything = items if items is not None else tune.load_items()
+    items = [i for i in everything if i.direction == direction]
     train, test = tune.split(items)
     ranked = tune.search(train)
     params, on_train = ranked[0]
@@ -78,6 +80,17 @@ def build(items: list[Item] | None = None, report: Path = REPORT, images: Path =
     base = takes / len(items) if items else 0.0
     bulls = tune.always_take_bulls(train), tune.always_take_bulls(test)
 
+    ticked = ticks.ticked_items(items)
+    level, retest, pin = ticks.tick_table(ticked)
+    # The features are compared with the widest shape thresholds, so the question is "is there a
+    # level here", not "is this a flag by the thresholds the tuning happened to pick".
+    wide = Params(min_pole_atr=min(tune.MIN_POLE_ATR), min_pole_efficiency=min(tune.MIN_POLE_EFFICIENCY),
+                  max_flag_range=max(tune.MAX_FLAG_RANGE), max_retrace=max(tune.MAX_RETRACE))
+    seen = ticks.seen_by_detector(ticked, wide)
+    best_level = ticks.search_levels(ticked, wide)[0]
+    fits = [tune.fit(items, f"{direction}s only", NULL_RUNS),
+            tune.fit([i for i in everything if i.direction != direction], "the other side", NULL_RUNS)]
+
     out: list[str] = []
     add = out.append
 
@@ -86,23 +99,31 @@ def build(items: list[Item] | None = None, report: Path = REPORT, images: Path =
         "No trade outcome is used anywhere in this report._\n")
 
     add("## What this found\n")
-    add(f"**The tuned detector does not reproduce Euan's eye.** Its correlation with his answers is "
-        f"{on_train.mcc:+.2f} on the years it was tuned on and {on_test.mcc:+.2f} on the years held back, "
-        "where 0 is guessing. It agrees with "
-        f"{_pct(on_test.agreement)} of the held back answers, which is worse than simply rejecting every "
-        f"candidate ({_pct(tune.always_reject(test).agreement)}), and it raises a false alarm on "
-        f"{_pct(on_test.false_alarm_rate)} of the ones he rejected. Reshuffling his answers at random and "
-        "searching the same grid does *better* than the real answers do, more often than not, which is the "
-        "clearest way of saying the thresholds found nothing.\n")
-    add(f"**One thing does predict his answers: direction.** Taking every bull candidate and rejecting every "
-        f"bear one — not a flag rule at all — scores {bulls[0].mcc:+.2f} and {bulls[1].mcc:+.2f} on the two "
-        f"periods, agreeing with {_pct(bulls[1].agreement)} of the held back answers. He took "
-        f"{_pct(sum(1 for i in items if i.direction == 'bull' and i.wanted) / max(1, sum(1 for i in items if i.direction == 'bull')))} "
-        f"of the bull candidates and "
-        f"{_pct(sum(1 for i in items if i.direction == 'bear' and i.wanted) / max(1, sum(1 for i in items if i.direction == 'bear')))} "
-        "of the bear ones. Asked about it, Euan confirmed the asymmetry is real: bear flags genuinely look "
-        "worse to him. So the detector was fitted to each direction on its own as well — and that fails too, "
-        "for the reasons in the next section.\n")
+    add(f"**The level break is the decision.** On the {len(ticked)} bull candidates answered with the tick "
+        f"boxes in use, Euan took {_pct(level.rate_ticked)} of the ones where he ticked *pole broke a level* "
+        f"({level.ticked_takes} of {level.ticked}) and {_pct(level.rate_unticked)} of the ones where he did "
+        f"not. That is a correlation of {level.correlation:+.2f} with his own answer. A retest says nearly "
+        f"the same thing ({retest.correlation:+.2f}); a pin at the end of the flag says much less "
+        f"({pin.correlation:+.2f}). Flag geometry is not what he is judging; a broken level is.\n")
+    add(f"**The detector does not see the same levels he does.** Its level test fires on "
+        f"{seen['broke_level'].both + seen['broke_level'].detector_only} of those {len(ticked)} candidates, "
+        f"where he ticks {seen['broke_level'].both + seen['broke_level'].his_only}. His are very nearly a "
+        f"subset of its own — {seen['broke_level'].his_only} he ticked that it missed — so it is not wrong "
+        "about where levels are, it is far too generous about which ones matter. Every stricter definition "
+        f"of a level was tried, {len(ticks.level_grid())} of them, and the best reaches "
+        f"{best_level[1].correlation:+.2f} against his ticks, so what makes a level worth breaking, to him, "
+        "is not pivot size, age, prominence or how often it had been touched.\n")
+    add(f"**The shape fit now clears its noise bar, and is still nearly useless.** With {len(items)} bull "
+        f"answers instead of 70, the tuned thresholds reach {on_train.mcc:+.2f} on the tuning years, where "
+        f"reshuffled answers average {fits[0].null_mean:+.2f} and none of {NULL_RUNS:,} matched the real "
+        f"one, and they hold up on the held back years at {on_test.mcc:+.2f}: {_pct(on_test.precision)} of "
+        f"what they take, he takes, against a {_pct(base)} base rate. But they take only "
+        f"{on_test.tp + on_test.fp} of {on_test.total} candidates. A real edge, found by shape alone, and a "
+        "far smaller one than the sentence about levels above.\n")
+    add("**A caution on the tick boxes.** A 99% against 5% split is cleaner than annotations usually are. "
+        "The boxes may be recording the reason he takes a trade, or they may be recording that he liked it; "
+        "nothing here separates those two. What they do establish is what he says he is looking at, and it "
+        "is not the geometry.\n")
 
     add("## What was labelled\n")
     add(f"- {len(items) } candidates with a Take or Reject answer; {takes} takes, {len(items) - takes} rejects "
@@ -173,15 +194,12 @@ def build(items: list[Item] | None = None, report: Path = REPORT, images: Path =
     add("Precision is how many of the detector's takes Euan also took; with a "
         f"{_pct(base)} take rate in the set, anything near that is no information at all.\n")
 
-    add("## Fitted to each direction on its own\n")
-    add("Since the two directions are not the same problem, each was given its own fit: the same 405 "
-        "combinations, the same first-70%-by-date split within that direction, scored once on the rest, and "
-        "the same reshuffle test of the search itself.\n")
-    add("| fitted on | answers | takes | tuning | held back | the bar to clear | reshuffles that beat it |\n"
-        "|---|--:|--:|--:|--:|--:|--:|")
-    fits = [tune.fit(items, "every candidate", NULL_RUNS),
-            tune.fit([i for i in items if i.direction == "bull"], "bulls only", NULL_RUNS),
-            tune.fit([i for i in items if i.direction == "bear"], "bears only", NULL_RUNS)]
+    add("## Each side on its own\n")
+    add("The two directions are not the same problem — Euan trades the long side and avoids the short — so "
+        "each was fitted separately: the same 405 combinations, the same first 70% by date within that "
+        "direction, scored once on the rest, and the same reshuffle test of the search itself.\n")
+    add("| fitted on | answers | takes | tuning | held back | the bar to clear | reshuffles that beat it |"
+        "\n|---|--:|--:|--:|--:|--:|--:|")
     for f in fits:
         n = len(f.train) + len(f.test)
         t = sum(1 for i in f.train + f.test if i.wanted)
@@ -191,23 +209,44 @@ def build(items: list[Item] | None = None, report: Path = REPORT, images: Path =
         add(f"| {f.name} | {n} | {t} | {f.on_train.mcc:+.2f} | **{f.on_test.mcc:+.2f}** | "
             f"{f.null_95:+.2f} | {f.null_beat:.0%} |")
     add("")
-    add("\"The bar to clear\" is the 95th percentile of what the same search reaches on reshuffled answers: a "
-        "result below it is indistinguishable from the search doing its job on noise. **Not one of the three "
-        "clears its own bar.**\n")
+    add("\"The bar to clear\" is the 95th percentile of what the same search reaches on reshuffled answers. "
+        f"The bull fit clears it, on {len(items)} answers; it did not when there were 70 of them. The short "
+        "side still does not, and with eight takes in the whole set it never will.\n")
 
-    bull_fit = fits[1]
-    if bull_fit.fitted:
-        add(f"The bull-only fit is the most promising of them and still is not usable. It reaches "
-            f"{bull_fit.on_train.mcc:+.2f} where the reshuffles average their best at "
-            f"{bull_fit.null_mean:+.2f}, and on the held back bulls it takes "
-            f"{bull_fit.on_test.tp + bull_fit.on_test.fp} of {len(bull_fit.test)} candidates — too few calls "
-            "to read anything into, whatever the precision on them happens to be.\n")
-    bear_fit = fits[2]
-    if bear_fit.fitted:
-        add(f"The bear-only fit is the clearest illustration of why the reshuffle test is here: it scores "
-            f"{bear_fit.on_train.mcc:+.2f} on the half it was tuned on and {bear_fit.on_test.mcc:+.2f} on the "
-            f"half it was not, off {sum(1 for i in bear_fit.train if i.wanted)} takes. That is a fit to six "
-            "answers, not a rule.\n")
+    add("## What the tick boxes say\n")
+    add(f"The boxes were only used on the second batch, so these {len(ticked)} answers are the whole of the "
+        "evidence. The first 200 were answered before Euan started ticking, and counting their blank boxes "
+        "as confident \"no\"s would invent 200 answers he never gave.\n")
+    add("| he ticked | how often | he took those | he took the rest | correlation with his answer |"
+        "\n|---|--:|--:|--:|--:|")
+    labels = {"broke_level": "pole broke a level", "retest": "retest of the level",
+              "pin_at_end": "pin at the end of the flag"}
+    for split in (level, retest, pin):
+        lo, hi = split.interval
+        add(f"| {labels[split.name]} | {split.ticked} of {split.ticked + split.unticked} | "
+            f"**{_pct(split.rate_ticked)}** ({_pct(lo)} to {_pct(hi)}) | {_pct(split.rate_unticked)} | "
+            f"{split.correlation:+.2f} |")
+    add("\nA level break on its own separates his answers better than every threshold in the shape grid put "
+        "together. That is the finding this phase was for.\n")
+
+    add("### Does the detector see what he sees\n")
+    add("| feature | both say yes | detector only | he only | neither | agreement | correlation |"
+        "\n|---|--:|--:|--:|--:|--:|--:|")
+    for name in ("broke_level", "retest", "pin_at_end"):
+        a = seen[name]
+        add(f"| {labels[name]} | {a.both} | {a.detector_only} | {a.his_only} | {a.neither} | "
+            f"{_pct(a.agreement)} | {a.correlation:+.2f} |")
+    add("")
+    add("The level row is the one that matters. The detector almost never misses a level he saw, and claims "
+        "many he did not: it treats every two bar pivot in the window as a level. The retest row inherits "
+        "the same problem, since a retest is of a level. The pin is the closest match of the three, and the "
+        "least useful of the three.\n")
+    add(f"The level grid asked whether a stricter pivot would land on his: bigger pivots (up to "
+        f"{max(ticks.SIDE_BARS)} bars either side), older ones (up to {max(ticks.AGE)} bars before the "
+        f"pole), ones standing clear of their neighbours (up to {max(ticks.PROMINENCE)} ATR) and ones price "
+        f"had returned to (up to {max(ticks.TOUCHES)} times). The best of the {len(ticks.level_grid())} is "
+        f"`{best_level[0].label()}` at {best_level[1].correlation:+.2f}, still claiming "
+        f"{best_level[1].detector_only} levels he did not tick. None of these is what he means.\n")
 
     add("### Where the disagreement sits\n")
     add("| split | answers | takes | detector takes | agreement | correlation |\n|---|--:|--:|--:|--:|--:|")
@@ -237,26 +276,27 @@ def build(items: list[Item] | None = None, report: Path = REPORT, images: Path =
         add(example_block(group, params, kind.lower(), slug, images))
 
     add("## Where this leaves phase 2\n")
-    add("Tuning shape thresholds against these answers does not produce a detector worth backtesting, whether "
-        "it is fitted to everything or to one direction at a time. The direction question is settled — bear "
-        "flags genuinely look worse to Euan — and settling it did not rescue the fit, because the problem is "
-        "not that the two directions were mixed. The problem is that these 156 answers do not contain enough "
-        "signal, about shape, for 405 combinations to find.\n")
-    add("What would change that, in the order I would do it:\n\n"
-        "1. **Use the tick boxes.** The level break and the retest are the parts of the playbook's flag this "
-        "report could not test at all, because no box was ticked on any of the 200. A second pass over the "
-        "same charts, ticking them, costs an evening and would say whether those three features are what "
-        "separates a take from a reject. If they are, they belong in the detector as requirements rather than "
-        "as options a grid search may switch on.\n"
-        "2. **Label more bulls.** Bull flags are the half he actually trades, and 70 answers, 49 of them in "
-        f"the tuning half, is thin: on that much data a search of {grid_size} combinations needs to reach "
-        f"about {fits[1].null_95:+.2f} before it means anything. {_unsampled_bulls()}\n"
-        "3. **Leave the bears.** Eight takes out of 86 is not a setup he trades; it is a setup he avoids. "
-        "Phase 2 should either drop the short side or find out what the eight have in common, and eight is too "
-        "few for the second.\n"
-        "4. **Only then tune.** With a feature that separates the two answers, the same grid, the same date "
-        "split and the same reshuffle test will mean something. None of this should reach a backtest until "
-        "one of them clears its bar.\n")
+    add("The question phase 1 set out to answer is answered, and the answer is not the one the grid was "
+        "built for. Euan is not judging the pole and the flag; he is judging whether the move broke a level "
+        "that mattered, and the flag is where he waits. A detector that cannot tell his levels from the "
+        "hundreds of other pivots on the chart cannot reproduce his decisions, however its thresholds are "
+        "set.\n")
+    add("What I would do next, in order:\n\n"
+        "1. **Teach the detector his levels.** There are now "
+        f"{level.ticked} charts where he says a level was broken and {level.unticked} where he says one was "
+        "not, which is a clean, well posed labelling problem in its own right — much better posed than the "
+        "take or reject one. Pivot size, age, prominence and prior touches are ruled out; what is left to "
+        "try is the shape of the approach to the level, how long price spent beneath it, whether it was the "
+        "extreme of a larger swing, and round numbers.\n"
+        "2. **Ask him to mark a few.** Twenty charts with the level drawn on by hand would say more than "
+        "another grid search. The ones to show him are the "
+        f"{best_level[1].detector_only} where the detector insists there was a level and he says there was "
+        "not.\n"
+        "3. **Keep the shape fit as a tiebreak, not a rule.** It is real now, but it takes "
+        f"{on_test.tp + on_test.fp} candidates in {on_test.total} and would trade a handful of times a "
+        "year.\n"
+        "4. **Do not backtest any of this yet.** Nothing here has seen a trade outcome, which is the point; "
+        "a detector that does not yet reproduce the decision is not ready to have its P&L measured.\n")
 
     report.parent.mkdir(parents=True, exist_ok=True)
     report.write_text("\n".join(out) + "\n", encoding="utf-8")
