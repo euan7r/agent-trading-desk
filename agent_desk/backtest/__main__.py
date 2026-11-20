@@ -23,6 +23,9 @@ def main(argv: list[str] | None = None) -> int:
     pin = sub.add_parser("pin", help="the simple pin bar study (v2): writes reports/backtest_pin_v2.md")
     pin.add_argument("--start", type=date.fromisoformat, default=DEFAULT_START)
     pin.add_argument("--bootstrap", type=int, default=10_000, help="bootstrap resamples per result")
+    flag = sub.add_parser("flag", help="the 4H flag break as calibrated: writes reports/backtest_flag.md")
+    flag.add_argument("--start", type=date.fromisoformat, default=DEFAULT_START)
+    flag.add_argument("--bootstrap", type=int, default=10_000, help="bootstrap resamples per result")
     args = parser.parse_args(argv)
 
     if hasattr(sys.stdout, "reconfigure"):
@@ -41,6 +44,12 @@ def main(argv: list[str] | None = None) -> int:
         counts = history.download(pairs, args.start)
         for name, n in counts.items():
             print(f"{name:<14}{n:>8,} bars")
+        return 0
+
+    if args.command == "flag":
+        from agent_desk.backtest.flag_report import run_flag_study
+
+        print(run_flag_study(settings, History.open(), args.start, bootstrap_runs=args.bootstrap))
         return 0
 
     if args.command == "pin":

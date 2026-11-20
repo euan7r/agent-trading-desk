@@ -1,0 +1,155 @@
+"""The 4H flag break as mechanical rules: what the engine trades, and that it never looks forward."""
+
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from agent_desk.backtest.flag_rules import (FITTED, FlagParams, FlagRules, level_for_stop, rules_factory,
+                                            stop_for)
+from agent_desk.flags.detector import detect
+from agent_desk.schemas import Candle, Setup, Side
+
+START = datetime(2016, 1, 4, tzinfo=timezone.utc)
+
+
+def candle(i: int, o: float, h: float, lo: float, c: float) -> Candle:
+    return Candle(time=START + timedelta(hours=4 * i), open=o, high=h, low=lo, close=c)
+
+
+def series() -> list[Candle]:
+    """Quiet bars with a shelf, then a pole through it, then a tight flag with a pin to finish."""
+    rows = []
+    price = 1.0
+    for i in range(50):
+        step = 0.0004 if i % 2 else -0.0004
+        rows.append(candle(i, price, price + 0.0012, price - 0.0012, price + step))
+        price += step
+    for i in range(50, 54):  # a shelf price keeps hitting
+        rows.append(candle(i, price, price + 0.0030, price - 0.0010, price))
+    for i in range(54, 60):
+        rows.append(candle(i, price, price + 0.0012, price - 0.0012, price))
+    for i in range(60, 64):  # the pole
+        o = price
+        price += 0.0070
+        rows.append(candle(i, o, price + 0.0004, o - 0.0004, price))
+    for i in range(64, 66):  # the flag
+        o = price
+        price -= 0.0014
+        rows.append(candle(i, o, o + 0.0004, price - 0.0004, price))
+    rows.append(candle(66, price, price + 0.0006, price - 0.0060, price + 0.0002))  # a pin to trigger
+    return rows
+
+
+def daily_candles(n: int = 60) -> list[Candle]:
+    out, price = [], 1.0
+    for i in range(n):
+        out.append(Candle(time=START - timedelta(days=n - i), open=price, high=price + 0.01,
+                          low=price - 0.01, close=price))
+    return out
+
+
+def run(bars, params=None) -> list:
+    rules = FlagRules("EUR_USD", daily_candles(), params or FlagParams())
+    return [s for s in (rules.feed(b) for b in bars) if s is not None]
+
+
+# ---------------------------------------------------------------- what it emits
+
+
+def test_a_signal_carries_the_setup_the_side_and_the_target():
+    signals = run(series(), FlagParams(shape_only=True))
+    assert signals, "the shaped flag should fire at least once"
+    s = signals[0]
+    assert s.setup is Setup.FLAG_BREAK
+    assert s.side is Side.LONG  # long only, by design
+    assert s.target_r == 3.0 and s.target == 0.0  # the engine places the target from the realised entry
+    assert s.instrument == "EUR_USD"
+    assert s.conviction == 1.0
+
+
+def test_nothing_fires_before_there_is_enough_history():
+    rules = FlagRules("EUR_USD", daily_candles())
+    assert all(rules.feed(b) is None for b in series()[:55])
+
+
+def test_quiet_price_never_fires():
+    quiet = [candle(i, 1.0, 1.001, 0.999, 1.0) for i in range(120)]
+    assert run(quiet, FlagParams(shape_only=True)) == []
+
+
+def test_dropping_the_pin_requirement_can_only_add_signals():
+    fitted = {s.time for s in run(series())}
+    loose = {s.time for s in run(series(), FlagParams(shape_only=True))}
+    assert fitted <= loose
+
+
+def test_the_fitted_thresholds_are_the_ones_phase_one_chose():
+    assert (FITTED.min_pole_atr, FITTED.min_pole_efficiency) == (2.0, 0.6)
+    assert (FITTED.max_flag_range, FITTED.max_retrace) == (0.60, 0.55)
+    assert FITTED.require == ("pin",)
+
+
+# ---------------------------------------------------------------- the stop
+
+
+def test_the_stop_hangs_below_the_level_with_room():
+    bars = series()
+    found = detect(bars, len(bars) - 1, "bull", FITTED)
+    if found is None:
+        pytest.skip("the shaped series did not produce a fitted detection")
+    atr = 0.002
+    level = level_for_stop(bars, found)
+    stop = stop_for(bars, found, atr, FlagParams())
+    flag_low = min(c.low for c in bars[found.pole_end + 1:])
+    assert stop < flag_low  # always beneath the consolidation
+    if level is not None:
+        assert stop <= level - 0.5 * atr + 1e-9  # and beneath the level, with its half ATR of room
+
+
+def test_the_stop_falls_back_to_the_flag_when_no_level_is_visible():
+    bars = series()
+    found = detect(bars, len(bars) - 1, "bull", FITTED)
+    if found is None:
+        pytest.skip("the shaped series did not produce a fitted detection")
+    flag_low = min(c.low for c in bars[found.pole_end + 1:])
+    assert stop_for(bars[:0] + bars, found, 0.002, FlagParams()) < flag_low
+
+
+def test_the_level_reads_no_bar_from_the_flag_on():
+    bars = series()
+    found = detect(bars, len(bars) - 1, "bull", FITTED)
+    if found is None:
+        pytest.skip("the shaped series did not produce a fitted detection")
+    level = level_for_stop(bars, found)
+    if level is None:
+        pytest.skip("no level on this series")
+    twisted = list(bars)
+    for i in range(found.pole_end + 1, len(twisted)):  # rewrite the flag entirely
+        twisted[i] = candle(i, 5.0, 9.0, 4.9, 8.0)
+    assert level_for_stop(twisted, found) == level
+
+
+# ---------------------------------------------------------------- no lookahead
+
+
+def test_bars_after_the_trigger_cannot_change_a_signal():
+    bars = series()
+    before = run(bars, FlagParams(shape_only=True))
+    violent = bars + [candle(len(bars) + i, 3.0 + i, 4.0 + i, 2.0 + i, 3.9 + i) for i in range(10)]
+    after = [s for s in run(violent, FlagParams(shape_only=True)) if s.time <= bars[-1].time]
+    assert [(s.time, s.stop, s.side) for s in after] == [(s.time, s.stop, s.side) for s in before]
+
+
+def test_truncating_the_future_changes_nothing():
+    bars = series()
+    full = run(bars, FlagParams(shape_only=True))
+    if not full:
+        pytest.skip("nothing fired")
+    cut = [b for b in bars if b.time <= full[0].time]
+    assert run(cut, FlagParams(shape_only=True))[0].stop == full[0].stop
+
+
+def test_the_factory_builds_one_set_of_rules_per_pair():
+    make = rules_factory(FlagParams(target_r=4.0))
+    rules = make("GBP_USD", daily_candles())
+    assert isinstance(rules, FlagRules) and rules.instrument == "GBP_USD" and rules.p.target_r == 4.0

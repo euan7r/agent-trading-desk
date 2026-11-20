@@ -239,6 +239,21 @@ Teaching it which levels matter is where phase 2 starts.
 `reports/flag_calibration.md` has the full numbers and example charts of every match, miss and false
 alarm.
 
+### The flag as a setup
+
+```
+python -m agent_desk.backtest flag        # writes reports/backtest_flag.md
+```
+
+The calibrated detector, traded mechanically on the stage A engine: entry at the next 4H open, stop
+below the highest broken level the flag sits over with half a 4H ATR of room, 3R target, 0.5% risk,
+real spreads and the hard risk checks. Long only.
+
+**It does not work.** Walk forward 2021 to 2023 it averaged +0.09R over 66 trades, an interval of
+-0.34 to +0.51 that includes zero, and random entries with the same stops and targets beat it in 15
+of 20 runs. The in sample years are worse and do not count anyway: the thresholds were fitted to
+Euan's labels on them. The 2024+ holdout has not been opened.
+
 ## Setup attribution
 
 Every trade is tagged with the strategy it came from, so performance can be measured per setup.

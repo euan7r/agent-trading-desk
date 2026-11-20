@@ -43,6 +43,7 @@ class Setup(StrEnum):
 
     PIN_BAR_REJECTION = "pin_bar_rejection"
     PIN_BAR_SIMPLE = "pin_bar_simple"  # backtest only: the stripped down daily pin bar study
+    FLAG_BREAK = "flag_break"  # the 4H flag, with the thresholds phase 1 fitted to Euan's eye
     FAKEOUT = "fakeout"
     TREND_CONTINUATION = "trend_continuation"
     MACRO_ONLY = "macro_only"  # set by the desk for trades the gate let through on macro alone
