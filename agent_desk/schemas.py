@@ -43,6 +43,7 @@ class Setup(StrEnum):
 
     PIN_BAR_REJECTION = "pin_bar_rejection"
     PIN_BAR_SIMPLE = "pin_bar_simple"  # backtest only: the stripped down daily pin bar study
+    BREAK_AND_RECLAIM = "break_and_reclaim"  # the pre-registered sequence in config/
     FLAG_BREAK = "flag_break"  # the 4H flag, with the thresholds phase 1 fitted to Euan's eye
     FAKEOUT = "fakeout"
     TREND_CONTINUATION = "trend_continuation"

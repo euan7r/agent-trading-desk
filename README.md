@@ -274,6 +274,22 @@ seeing what the blindness hid. His verdict on each — still right, bad read, mi
 too tight — goes to `data/labels/review_notes.csv`. Those verdicts are evidence about the
 experiment; nothing feeds back into the detector's thresholds.
 
+### Break and reclaim
+
+```
+python -m agent_desk.backtest reclaim      # writes reports/backtest_reclaim.md
+```
+
+The setup Euan says he actually trades, specified in `config/setup_break_and_reclaim.md` and
+committed before any data for it was looked at: a 4H close through a swing high, a hold, a pin
+sweeping back through the level and rejecting it, and a reclaim of the post-break high. Entry on the
+reclaim, stop at the manipulation day's low, 3R, 0.5% fixed, 28 pairs. Nothing in it is fitted.
+
+**It loses, and this time the losing is significant.** Walk forward 2021 to 2023: 286 trades,
+-0.23R, 19% win rate against a 25% breakeven, profit factor 0.70, maximum drawdown -30%, interval
+-0.42 to -0.05. It beat random entries in 0 of 20 runs. Every pre-registered variant lands in the
+same place. The 2024+ holdout is still sealed.
+
 ## Setup attribution
 
 Every trade is tagged with the strategy it came from, so performance can be measured per setup.
