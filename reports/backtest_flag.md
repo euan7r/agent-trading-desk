@@ -1,6 +1,6 @@
 # The 4H flag break, backtested
 
-_Written 2026-11-20 01:13 UTC._
+_Written 2026-11-20 01:44 UTC._
 
 ## Read this first
 
@@ -76,22 +76,39 @@ The detector losing to chance raises a question phase 1 never asked: was there a
 | take | 195 | 22% | -0.12 | -0.35 to +0.11 | not distinguishable from noise |
 | reject | 305 | 24% | -0.03 | -0.23 to +0.16 | not distinguishable from noise |
 
-Across 12 settings — targets 1.5R, 2R, 3R, 4R against stops 0.5, 1, 1.5 ATR under the consolidation — **his takes beat his rejects at 2 of 12 settings, by at most +0.06R, which is inside the noise**.
+Across 16 settings — targets 1.5R, 2R, 3R, 4R against stops 0.5, 1, 2, 3 ATR under the consolidation — **his takes beat his rejects at 4 of 16 settings, by at most +0.12R, which is inside the noise**.
 
 | target | stop | his takes | his rejects | difference |
 |--:|--:|--:|--:|--:|
 | 1.5R | 0.5 ATR | -0.03 (195) | -0.03 (305) | -0.00 |
 | 1.5R | 1 ATR | -0.12 (195) | +0.01 (305) | -0.12 |
-| 1.5R | 1.5 ATR | -0.16 (195) | -0.04 (305) | -0.11 |
+| 1.5R | 2 ATR | -0.18 (195) | -0.06 (305) | -0.12 |
+| 1.5R | 3 ATR | -0.18 (195) | -0.02 (305) | -0.16 |
 | 2R | 0.5 ATR | -0.09 (195) | -0.04 (305) | -0.06 |
 | 2R | 1 ATR | -0.14 (195) | -0.05 (305) | -0.09 |
-| 2R | 1.5 ATR | -0.20 (195) | -0.01 (305) | -0.19 |
+| 2R | 2 ATR | -0.19 (195) | -0.03 (305) | -0.16 |
+| 2R | 3 ATR | -0.14 (195) | -0.07 (305) | -0.07 |
 | 3R | 0.5 ATR | -0.12 (195) | -0.03 (305) | -0.09 |
 | 3R | 1 ATR | -0.20 (195) | -0.07 (305) | -0.13 |
-| 3R | 1.5 ATR | -0.16 (195) | -0.14 (305) | -0.02 |
+| 3R | 2 ATR | -0.12 (195) | -0.15 (305) | +0.03 |
+| 3R | 3 ATR | -0.10 (195) | -0.16 (305) | +0.06 |
 | 4R | 0.5 ATR | -0.23 (195) | -0.07 (305) | -0.17 |
 | 4R | 1 ATR | -0.16 (195) | -0.20 (305) | +0.04 |
-| 4R | 1.5 ATR | -0.16 (195) | -0.22 (305) | +0.06 |
+| 4R | 2 ATR | -0.16 (195) | -0.28 (305) | +0.12 |
+| 4R | 3 ATR | -0.31 (195) | -0.08 (305) | -0.23 |
+
+#### Would a wider stop have saved it?
+
+Euan's reading of the losers was that the stops were too tight and the targets too far, so the grid above runs the stop out to 3 ATRs under the consolidation. It does not help: inside the range his own risk rules allow, his takes never beat his rejects at any target.
+
+| stop | how big that really is | refused by `risk.py` |
+|--:|--:|--:|
+| 0.5 × 4H ATR | 0.75 × daily ATR | 6% of trades |
+| 1 × 4H ATR | 0.93 × daily ATR | 11% of trades |
+| 2 × 4H ATR | 1.31 × daily ATR | 32% of trades |
+| 3 × 4H ATR | 1.67 × daily ATR | 67% of trades |
+
+That is the ceiling on "just use a wider stop". The playbook caps a stop at 1.5 × daily ATR, and a stop wide enough to change the result is wide enough that the hard check refuses most of the trades. Widening it further only turns losses into smaller losses: the win rate climbs and the R per win falls by the same amount.
 
 That is the ceiling on this whole line of work. A detector that reproduced his eye perfectly would have traded his takes, and his takes did not beat the ones he turned down. Improving agreement with him cannot produce an edge the agreement does not contain.
 

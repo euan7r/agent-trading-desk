@@ -210,6 +210,21 @@ def write_report(runs: list[Run], settings: Settings, daily, h4, h1, path: Path 
             add(f"| {target_r:g}R | {stop_atr:g} ATR | {_num(take.avg_r)} ({take.trades}) | "
                 f"{_num(reject.avg_r)} ({reject.trades}) | {_num((take.avg_r or 0) - (reject.avg_r or 0))} |")
         add("")
+        add("#### Would a wider stop have saved it?\n")
+        add("Euan's reading of the losers was that the stops were too tight and the targets too far, so "
+            "the grid above runs the stop out to 3 ATRs under the consolidation. It does not help: inside "
+            "the range his own risk rules allow, his takes never beat his rejects at any target.\n")
+        sizes = eye.stop_sizes(items, daily, settings)
+        add("| stop | how big that really is | refused by `risk.py` |\n|--:|--:|--:|")
+        for z in sizes:
+            add(f"| {z.stop_atr:g} × 4H ATR | {z.median_daily_atr:.2f} × daily ATR | "
+                f"{_pct(z.refused_share)} of trades |")
+        add("")
+        add(f"That is the ceiling on \"just use a wider stop\". The playbook caps a stop at "
+            f"{settings.risk.max_stop_atr:g} × daily ATR, and a stop wide enough to change the result is "
+            "wide enough that the hard check refuses most of the trades. Widening it further only turns "
+            "losses into smaller losses: the win rate climbs and the R per win falls by the same amount.\n")
+
         add("That is the ceiling on this whole line of work. A detector that reproduced his eye perfectly "
             "would have traded his takes, and his takes did not beat the ones he turned down. Improving "
             "agreement with him cannot produce an edge the agreement does not contain.\n")

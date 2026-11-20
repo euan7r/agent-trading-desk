@@ -27,7 +27,7 @@ from agent_desk.schemas import Side
 
 FLAG_BARS = 5  # the stop hangs under the last few bars, which is the consolidation
 TARGETS = (1.5, 2.0, 3.0, 4.0)
-STOPS = (0.5, 1.0, 1.5)
+STOPS = (0.5, 1.0, 2.0, 3.0)  # Euan asked for much wider stops, so the grid goes there
 PRIMARY = (3.0, 0.5)
 
 
@@ -136,6 +136,57 @@ def verdict(rows: list[tuple[float, float, Outcome, Outcome]]) -> str:
         return "his takes did worse than his rejects at every setting tried"
     return (f"his takes beat his rejects at {better} of {len(diffs)} settings, by at most "
             f"{best:+.2f}R, which is inside the noise")
+
+
+@dataclass(frozen=True)
+class StopSize:
+    """How big one stop width really is, measured against the playbook's own limit."""
+
+    stop_atr: float
+    median_daily_atr: float
+    refused: int
+    total: int
+
+    @property
+    def refused_share(self) -> float:
+        return self.refused / self.total if self.total else 0.0
+
+
+def stop_sizes(items: list[Item], daily: dict[str, list[Bar]], settings: Settings,
+               stops: tuple[float, ...] = STOPS) -> list[StopSize]:
+    """What each stop width costs in daily ATRs, and how many trades `risk.py` would refuse.
+
+    The playbook caps a stop at `max_stop_atr` daily ATRs. A wider stop is not free: past a point
+    the trade stops being allowed at all, which is the real ceiling on "just use a wider stop".
+    """
+    from statistics import median
+
+    from agent_desk import features as feat
+
+    limit = settings.risk.max_stop_atr
+    mids = {p: [b.mid for b in bars] for p, bars in daily.items()}
+    times = {p: [c.time for c in cs] for p, cs in mids.items()}
+    out = []
+    for stop_atr in stops:
+        ratios = []
+        for item in items:
+            if item.pair not in mids:
+                continue
+            window = list(item.candles)
+            atr4 = atr_series(window)[-1] or 0.0
+            if atr4 <= 0:
+                continue
+            k = bisect_left(times[item.pair], item.trigger_time)
+            history = mids[item.pair][max(0, k - 60):k]
+            daily_atr = feat.atr(history, 14) if len(history) > 15 else None
+            if not daily_atr:
+                continue
+            entry = window[-1].close
+            stop = min(c.low for c in window[-FLAG_BARS:]) - stop_atr * atr4
+            ratios.append((entry - stop) / daily_atr)
+        if ratios:
+            out.append(StopSize(stop_atr, median(ratios), sum(1 for r in ratios if r > limit), len(ratios)))
+    return out
 
 
 def period_of(items: list[Item]) -> tuple[date, date]:
