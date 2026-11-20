@@ -1,0 +1,37 @@
+candidate_id,pair,answer,r_multiple,reason,verdict,note,reviewed_at
+GBP_USD-20140508T2100Z-bull,GBP_USD,take,-1.012,stop_loss,bad read,,2026-11-20T01:20:54+00:00
+USD_JPY-20150505T0100Z-bull,USD_JPY,take,-1.012,stop_loss,stop too tight,,2026-11-20T01:21:06+00:00
+EUR_USD-20140501T1700Z-bull,EUR_USD,take,-1.012,stop_loss,stop too tight,,2026-11-20T01:21:15+00:00
+USD_JPY-20140416T2100Z-bull,USD_JPY,take,-1.010,stop_loss,stop too tight,,2026-11-20T01:21:23+00:00
+USD_JPY-20190402T0900Z-bull,USD_JPY,take,-1.010,stop_loss,stop too tight,,2026-11-20T01:21:33+00:00
+USD_JPY-20190416T0900Z-bull,USD_JPY,take,-1.009,stop_loss,stop too tight,,2026-11-20T01:21:37+00:00
+USD_JPY-20200114T1000Z-bull,USD_JPY,take,-1.009,stop_loss,bad read,,2026-11-20T01:21:47+00:00
+EUR_USD-20160321T2100Z-bull,EUR_USD,take,-1.008,stop_loss,bad read,,2026-11-20T01:21:54+00:00
+EUR_USD-20170322T0100Z-bull,EUR_USD,take,-1.008,stop_loss,stop too tight,,2026-11-20T01:21:57+00:00
+USD_JPY-20191108T0200Z-bull,USD_JPY,take,-1.007,stop_loss,stop too tight,,2026-11-20T01:22:09+00:00
+EUR_USD-20170605T0500Z-bull,EUR_USD,take,-1.007,stop_loss,stop too tight,,2026-11-20T01:22:12+00:00
+EUR_USD-20190913T1700Z-bull,EUR_USD,take,-1.006,stop_loss,missing context,,2026-11-20T01:22:25+00:00
+USD_JPY-20180716T2100Z-bull,USD_JPY,take,-1.006,stop_loss,stop too tight,,2026-11-20T01:22:40+00:00
+USD_JPY-20151111T0200Z-bull,USD_JPY,take,-1.006,stop_loss,stop too tight,,2026-11-20T01:22:41+00:00
+GBP_USD-20191115T1000Z-bull,GBP_USD,take,-1.006,stop_loss,stop too tight,,2026-11-20T01:22:57+00:00
+USD_JPY-20151026T0500Z-bull,USD_JPY,take,-1.006,stop_loss,stop too tight,,2026-11-20T01:23:05+00:00
+USD_JPY-20170620T0900Z-bull,USD_JPY,take,-1.006,stop_loss,stop too tight,,2026-11-20T01:23:09+00:00
+USD_JPY-20201229T0200Z-bull,USD_JPY,take,-1.006,stop_loss,still right,,2026-11-20T01:23:19+00:00
+EUR_USD-20191230T1000Z-bull,EUR_USD,take,-1.006,stop_loss,still right,,2026-11-20T01:23:40+00:00
+USD_JPY-20191024T0100Z-bull,USD_JPY,take,-1.006,stop_loss,stop too tight,,2026-11-20T01:23:45+00:00
+GBP_USD-20200123T2200Z-bull,GBP_USD,take,-1.006,stop_loss,stop too tight,,2026-11-20T01:23:58+00:00
+GBP_USD-20151019T0100Z-bull,GBP_USD,take,-1.006,stop_loss,stop too tight,,2026-11-20T01:24:03+00:00
+USD_JPY-20190830T0100Z-bull,USD_JPY,take,-1.006,stop_loss,stop too tight,,2026-11-20T01:24:08+00:00
+EUR_USD-20140619T1700Z-bull,EUR_USD,take,-1.006,stop_loss,stop too tight,,2026-11-20T01:24:20+00:00
+USD_JPY-20151117T1000Z-bull,USD_JPY,take,-1.006,stop_loss,stop too tight,,2026-11-20T01:24:26+00:00
+USD_JPY-20140703T2100Z-bull,USD_JPY,take,-1.005,stop_loss,bad read,,2026-11-20T01:24:34+00:00
+EUR_USD-20150813T0100Z-bull,EUR_USD,take,-1.005,stop_loss,bad read,,2026-11-20T01:24:39+00:00
+GBP_USD-20171123T1400Z-bull,GBP_USD,take,-1.005,stop_loss,still right,,2026-11-20T01:24:46+00:00
+USD_JPY-20180502T0500Z-bull,USD_JPY,take,-1.005,stop_loss,still right,,2026-11-20T01:24:56+00:00
+EUR_USD-20140625T2100Z-bull,EUR_USD,take,-1.005,stop_loss,stop too tight,,2026-11-20T01:39:40+00:00
+GBP_USD-20190220T1000Z-bull,GBP_USD,take,-1.005,stop_loss,stop too tight,,2026-11-20T01:39:43+00:00
+USD_JPY-20200608T0100Z-bull,USD_JPY,take,-1.005,stop_loss,missing context,,2026-11-20T01:39:50+00:00
+EUR_USD-20180906T0900Z-bull,EUR_USD,take,-1.005,stop_loss,bad read,,2026-11-20T01:39:58+00:00
+EUR_USD-20190409T0100Z-bull,EUR_USD,take,-1.005,stop_loss,stop too tight,,2026-11-20T01:40:06+00:00
+EUR_USD-20170118T0200Z-bull,EUR_USD,take,-1.004,stop_loss,bad read,,2026-11-20T01:40:12+00:00
+GBP_USD-20180926T0500Z-bull,GBP_USD,take,-1.004,stop_loss,missing context,,2026-11-20T01:40:15+00:00
