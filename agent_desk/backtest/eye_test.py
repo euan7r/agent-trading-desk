@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from bisect import bisect_left
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 
 from agent_desk.backtest.data import Bar
 from agent_desk.backtest.engine import resolve_exit
@@ -52,8 +52,22 @@ class Outcome:
         return assess(self.r_multiples, runs)
 
 
-def trade_one(item: Item, h4: list[Bar], h1: list[Bar], h4_times: list, h1_times: list,
-              settings: Settings, target_r: float, stop_atr: float) -> float | None:
+@dataclass(frozen=True)
+class Done:
+    """One labelled candidate traded through: the prices, the result, and when it ended."""
+
+    entry: float
+    stop: float
+    target: float
+    r_multiple: float
+    reason: str
+    entry_time: datetime
+    exit_time: datetime
+    bar_index: int  # index in the pair's 4 hour bars of the entry bar
+
+
+def trade_detail(item: Item, h4: list[Bar], h1: list[Bar], h4_times: list, h1_times: list,
+                 settings: Settings, target_r: float, stop_atr: float) -> Done | None:
     """One candidate traded: next 4 hour open at the ask, stop under the consolidation, fixed R target."""
     k = bisect_left(h4_times, item.trigger_time)
     if k >= len(h4_times) or h4_times[k] != item.trigger_time or k + 1 >= len(h4):
@@ -72,8 +86,16 @@ def trade_one(item: Item, h4: list[Bar], h1: list[Bar], h4_times: list, h1_times
     j = bisect_left(h1_times, nxt.time)
     if j >= len(h1):
         return None
-    _, exit_price, _ = resolve_exit(Side.LONG, stop, entry + target_r * risk, h1, j, slip)
-    return (exit_price - entry) / risk
+    target = entry + target_r * risk
+    idx, exit_price, reason = resolve_exit(Side.LONG, stop, target, h1, j, slip)
+    return Done(entry=entry, stop=stop, target=target, r_multiple=(exit_price - entry) / risk,
+                reason=reason, entry_time=nxt.time, exit_time=h1[idx].time, bar_index=k + 1)
+
+
+def trade_one(item: Item, h4: list[Bar], h1: list[Bar], h4_times: list, h1_times: list,
+              settings: Settings, target_r: float, stop_atr: float) -> float | None:
+    done = trade_detail(item, h4, h1, h4_times, h1_times, settings, target_r, stop_atr)
+    return None if done is None else done.r_multiple
 
 
 def outcomes(items: list[Item], h4: dict[str, list[Bar]], h1: dict[str, list[Bar]], settings: Settings,

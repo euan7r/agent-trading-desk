@@ -261,6 +261,19 @@ shaped by the outcome, which makes it a fair test. It is also the ceiling on the
 an eye more faithfully cannot produce an edge the eye did not have. What it does not touch is the
 context the blind charts removed — the daily, round numbers, the week's open, the news.
 
+### Seeing what happened next
+
+```
+streamlit run dashboard/review_outcomes.py      # the trades behind the numbers, worst first
+```
+
+Each chart Euan judged, the trade the eye test simulated on it, and the ten 4 hour candles that
+followed, with the entry, stop and target drawn on. Not blind: the pair, the dates and the real
+prices are all shown, because the experiment that needed blindness is over and this one is about
+seeing what the blindness hid. His verdict on each — still right, bad read, missing context, stop
+too tight — goes to `data/labels/review_notes.csv`. Those verdicts are evidence about the
+experiment; nothing feeds back into the detector's thresholds.
+
 ## Setup attribution
 
 Every trade is tagged with the strategy it came from, so performance can be measured per setup.

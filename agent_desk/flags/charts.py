@@ -26,7 +26,8 @@ def available() -> bool:
 
 
 def draw(candles: list[Candle], path: Path, level: float | None = None, pole_start: int | None = None,
-         pole_end: int | None = None) -> Path | None:
+         pole_end: int | None = None,
+         marks: list[tuple[float, tuple[int, int, int], str]] | None = None) -> Path | None:
     """One window as a PNG, oldest bar left, trigger bar at the right edge."""
     if not available():
         return None
@@ -48,10 +49,10 @@ def draw(candles: list[Candle], path: Path, level: float | None = None, pole_sta
     pen = ImageDraw.Draw(image)
     if pole_start is not None and pole_end is not None:  # a pale band behind the pole
         pen.rectangle([PAD + pole_start * step, PAD, PAD + (pole_end + 1) * step, HEIGHT - PAD], fill=(243, 244, 246))
-    if level is not None:
-        at = y(level)
+    for price, colour, style in [(level, LEVEL, "dashed")] if level is not None else []:
+        at = y(price)
         for x in range(PAD, WIDTH - PAD, 10):
-            pen.line([x, at, x + 5, at], fill=LEVEL, width=1)
+            pen.line([x, at, x + 5, at], fill=colour, width=1)
 
     for i, c in enumerate(candles):
         x = PAD + i * step + step / 2
@@ -59,6 +60,14 @@ def draw(candles: list[Candle], path: Path, level: float | None = None, pole_sta
         pen.line([x, y(c.high), x, y(c.low)], fill=colour, width=1)
         top, bottom = y(max(c.open, c.close)), y(min(c.open, c.close))
         pen.rectangle([x - body / 2, top, x + body / 2, max(bottom, top + 1)], fill=colour)
+
+    for price, colour, style in marks or []:  # levels someone chose, drawn over the candles
+        at = y(price)
+        if style == "dashed":
+            for x in range(PAD, WIDTH - PAD, 14):
+                pen.line([x, at, x + 8, at], fill=colour, width=2)
+        else:
+            pen.line([PAD, at, WIDTH - PAD, at], fill=colour, width=2)
 
     pen.rectangle([0, 0, WIDTH - 1, HEIGHT - 1], outline=GRID)
     pen.line([WIDTH - PAD, PAD, WIDTH - PAD, HEIGHT - PAD], fill=EDGE, width=1)  # the trigger edge

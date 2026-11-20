@@ -195,3 +195,75 @@ def test_an_outcome_with_no_trades_says_nothing():
 
     empty = eye.Outcome("take", [])
     assert empty.trades == 0 and empty.avg_r is None and empty.win_rate is None
+
+
+# ---------------------------------------------------------------- the hindsight review
+
+
+def review_items():
+    from agent_desk.flags.tune import Item
+
+    return [Item(id=f"c{i}", pair="EUR_USD", direction="bull", trigger_time=START, answer="take",
+                 candles=tuple(series())) for i in range(2)]
+
+
+def test_the_review_attaches_the_bars_that_followed(monkeypatch):
+    from agent_desk.backtest import eye_test as eye
+    from agent_desk.flags import hindsight as hs
+
+    forward = [object()] * 0
+
+    def fake(item, h4, h1, h4t, h1t, settings, target_r, stop_atr):
+        return eye.Done(entry=1.0, stop=0.99, target=1.03, r_multiple=-1.0, reason="stop_loss",
+                        entry_time=START, exit_time=START, bar_index=0)
+
+    monkeypatch.setattr(hs, "trade_detail", fake)
+
+    class FakeBar:
+        def __init__(self, c):
+            self.mid = c
+            self.time = c.time
+    bars = [FakeBar(c) for c in series()[:20]]
+    out = hs.build(review_items(), {"EUR_USD": bars}, {"EUR_USD": bars}, None, forward=4)
+    assert len(out) == 2
+    assert len(out[0].forward) == 4  # the ten (here four) candles after the entry
+    assert not out[0].won
+
+
+def test_the_worst_trades_come_first(monkeypatch):
+    from agent_desk.backtest import eye_test as eye
+    from agent_desk.flags import hindsight as hs
+
+    rs = iter([0.5, -1.0])
+
+    def fake(item, h4, h1, h4t, h1t, settings, target_r, stop_atr):
+        return eye.Done(1.0, 0.99, 1.03, next(rs), "x", START, START, 0)
+
+    monkeypatch.setattr(hs, "trade_detail", fake)
+
+    class FakeBar:
+        def __init__(self, c):
+            self.mid = c
+            self.time = c.time
+    bars = [FakeBar(c) for c in series()[:20]]
+    out = hs.build(review_items(), {"EUR_USD": bars}, {"EUR_USD": bars}, None, forward=2)
+    assert [r.done.r_multiple for r in out] == [-1.0, 0.5]
+
+
+def test_a_verdict_is_saved_and_only_a_known_one_is_accepted(tmp_path):
+    from agent_desk.backtest import eye_test as eye
+    from agent_desk.flags import hindsight as hs
+    from agent_desk.flags.tune import Item
+
+    item = Item(id="c1", pair="EUR_USD", direction="bull", trigger_time=START, answer="take", candles=())
+    review = hs.Review(item=item, done=eye.Done(1.0, 0.99, 1.03, -1.0, "stop_loss", START, START, 0),
+                       forward=())
+    store = hs.NoteStore(tmp_path / "review_notes.csv")
+    store.save(review, "missing context", "needed the daily")
+    row = store.read()["c1"]
+    assert row["verdict"] == "missing context" and row["note"] == "needed the daily"
+    assert row["r_multiple"] == "-1.000" and row["answer"] == "take"
+    assert store.tally()["missing context"] == 1
+    assert store.resume_at(["c1", "c2"]) == 1
+    with pytest.raises(ValueError):
+        store.save(review, "dunno")
