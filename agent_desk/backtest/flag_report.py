@@ -17,9 +17,11 @@ from pathlib import Path
 from agent_desk.backtest.data import CONVERSION_PAIRS, PAIRS
 from agent_desk.backtest.engine import Result, Trade, run_backtest
 from agent_desk.backtest.evaluate import Stats, random_baseline, stats
+from agent_desk.backtest import eye_test as eye
 from agent_desk.backtest.flag_rules import FITTED, FlagParams, rules_factory
 from agent_desk.backtest.significance import Significance, assess, breakeven_win_rate
 from agent_desk.config import PROJECT_ROOT, Settings
+from agent_desk.flags.tune import load_items
 
 REPORT = PROJECT_ROOT / "reports" / "backtest_flag.md"
 PERIODS = {"In sample 2014-2020": (date(2014, 1, 1), date(2021, 1, 1)),
@@ -179,6 +181,43 @@ def write_report(runs: list[Run], settings: Settings, daily, h4, h1, path: Path 
         add(f"- the setup beat the random baseline in **{beat} of {len(avgs)}** runs;\n"
             f"- the random runs averaged {_num(median)}R in the middle against the setup's "
             f"{_num(mine)}R.\n")
+
+    add("## Did his own calls have an edge?\n")
+    add("The detector losing to chance raises a question phase 1 never asked: was there anything to "
+        "reproduce? So every labelled bull candidate was traded identically — next 4 hour open at the ask, "
+        "stop under the consolidation, fixed R target — and the two groups compared. The only difference "
+        "between them is the call Euan made. He labelled blind, with nothing after the trigger candle "
+        "visible, so his answers cannot have been shaped by the outcome, which makes this fair even inside "
+        "the in sample years.\n")
+    items = [i for i in load_items() if i.direction == "bull"]
+    if not items:
+        add("_No labelled answers available._\n")
+    else:
+        got = eye.outcomes(items, h4, h1, settings)
+        add("| his call | trades | win rate | avg R | 95% interval | verdict |\n|---|--:|--:|--:|--:|---|")
+        for key in ("take", "reject"):
+            o = got[key]
+            sig = o.significance(1000)
+            add(f"| {key} | {o.trades} | {_pct(o.win_rate)} | {_num(o.avg_r)} | "
+                f"{sig.ci_low:+.2f} to {sig.ci_high:+.2f} | {sig.verdict} |")
+        add("")
+        rows = eye.grid(items, h4, h1, settings)
+        add(f"Across {len(rows)} settings — targets {', '.join(f'{t:g}R' for t in eye.TARGETS)} against "
+            f"stops {', '.join(f'{s_:g}' for s_ in eye.STOPS)} ATR under the consolidation — "
+            f"**{eye.verdict(rows)}**.\n")
+        add("| target | stop | his takes | his rejects | difference |\n|--:|--:|--:|--:|--:|")
+        for target_r, stop_atr, take, reject in rows:
+            add(f"| {target_r:g}R | {stop_atr:g} ATR | {_num(take.avg_r)} ({take.trades}) | "
+                f"{_num(reject.avg_r)} ({reject.trades}) | {_num((take.avg_r or 0) - (reject.avg_r or 0))} |")
+        add("")
+        add("That is the ceiling on this whole line of work. A detector that reproduced his eye perfectly "
+            "would have traded his takes, and his takes did not beat the ones he turned down. Improving "
+            "agreement with him cannot produce an edge the agreement does not contain.\n")
+        add("The fair reading of it, which matters as much as the number: this measures his judgement on "
+            "**blind, rescaled, 80 bar 4 hour windows**. His real process also reads the daily chart, round "
+            "numbers, where the week opened, the news and the broader trend, and the labelling stripped "
+            "every one of those out. If his edge lives in that context, this result does not touch it — "
+            "it says only that the shapes alone do not carry it.\n")
 
     add("## What this does and does not say\n")
     add("It says what a mechanical reading of Euan's flag would have done, at real spreads, with real "

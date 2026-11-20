@@ -1,6 +1,6 @@
 # The 4H flag break, backtested
 
-_Written 2026-11-20 01:07 UTC._
+_Written 2026-11-20 01:13 UTC._
 
 ## Read this first
 
@@ -66,6 +66,36 @@ Replaying the same number of trades, in the same pairs and years, entered at ran
 
 - the setup beat the random baseline in **5 of 20** runs;
 - the random runs averaged +0.27R in the middle against the setup's +0.09R.
+
+## Did his own calls have an edge?
+
+The detector losing to chance raises a question phase 1 never asked: was there anything to reproduce? So every labelled bull candidate was traded identically — next 4 hour open at the ask, stop under the consolidation, fixed R target — and the two groups compared. The only difference between them is the call Euan made. He labelled blind, with nothing after the trigger candle visible, so his answers cannot have been shaped by the outcome, which makes this fair even inside the in sample years.
+
+| his call | trades | win rate | avg R | 95% interval | verdict |
+|---|--:|--:|--:|--:|---|
+| take | 195 | 22% | -0.12 | -0.35 to +0.11 | not distinguishable from noise |
+| reject | 305 | 24% | -0.03 | -0.23 to +0.16 | not distinguishable from noise |
+
+Across 12 settings — targets 1.5R, 2R, 3R, 4R against stops 0.5, 1, 1.5 ATR under the consolidation — **his takes beat his rejects at 2 of 12 settings, by at most +0.06R, which is inside the noise**.
+
+| target | stop | his takes | his rejects | difference |
+|--:|--:|--:|--:|--:|
+| 1.5R | 0.5 ATR | -0.03 (195) | -0.03 (305) | -0.00 |
+| 1.5R | 1 ATR | -0.12 (195) | +0.01 (305) | -0.12 |
+| 1.5R | 1.5 ATR | -0.16 (195) | -0.04 (305) | -0.11 |
+| 2R | 0.5 ATR | -0.09 (195) | -0.04 (305) | -0.06 |
+| 2R | 1 ATR | -0.14 (195) | -0.05 (305) | -0.09 |
+| 2R | 1.5 ATR | -0.20 (195) | -0.01 (305) | -0.19 |
+| 3R | 0.5 ATR | -0.12 (195) | -0.03 (305) | -0.09 |
+| 3R | 1 ATR | -0.20 (195) | -0.07 (305) | -0.13 |
+| 3R | 1.5 ATR | -0.16 (195) | -0.14 (305) | -0.02 |
+| 4R | 0.5 ATR | -0.23 (195) | -0.07 (305) | -0.17 |
+| 4R | 1 ATR | -0.16 (195) | -0.20 (305) | +0.04 |
+| 4R | 1.5 ATR | -0.16 (195) | -0.22 (305) | +0.06 |
+
+That is the ceiling on this whole line of work. A detector that reproduced his eye perfectly would have traded his takes, and his takes did not beat the ones he turned down. Improving agreement with him cannot produce an edge the agreement does not contain.
+
+The fair reading of it, which matters as much as the number: this measures his judgement on **blind, rescaled, 80 bar 4 hour windows**. His real process also reads the daily chart, round numbers, where the week opened, the news and the broader trend, and the labelling stripped every one of those out. If his edge lives in that context, this result does not touch it — it says only that the shapes alone do not carry it.
 
 ## What this does and does not say
 

@@ -153,3 +153,45 @@ def test_the_factory_builds_one_set_of_rules_per_pair():
     make = rules_factory(FlagParams(target_r=4.0))
     rules = make("GBP_USD", daily_candles())
     assert isinstance(rules, FlagRules) and rules.instrument == "GBP_USD" and rules.p.target_r == 4.0
+
+
+# ---------------------------------------------------------------- did his own calls have an edge
+
+
+def test_the_two_groups_are_traded_identically(monkeypatch):
+    """Only the call differs: same entry, same stop rule, same target, same costs."""
+    from agent_desk.backtest import eye_test as eye
+
+    seen = []
+
+    def fake(item, h4, h1, h4t, h1t, settings, target_r, stop_atr):
+        seen.append((item.answer, target_r, stop_atr))
+        return 1.0 if item.answer == "take" else -1.0
+
+    monkeypatch.setattr(eye, "trade_one", fake)
+    from agent_desk.flags.tune import Item
+
+    items = [Item(id="a", pair="EUR_USD", direction="bull", trigger_time=START, answer="take", candles=()),
+             Item(id="b", pair="EUR_USD", direction="bull", trigger_time=START, answer="reject", candles=())]
+    got = eye.outcomes(items, {"EUR_USD": []}, {"EUR_USD": []}, None, 3.0, 0.5)
+    assert {a for a, _, _ in seen} == {"take", "reject"}
+    assert {(t, s) for _, t, s in seen} == {(3.0, 0.5)}  # one rule for both groups
+    assert got["take"].avg_r == 1.0 and got["reject"].avg_r == -1.0
+
+
+def test_the_verdict_reads_the_whole_grid():
+    from agent_desk.backtest import eye_test as eye
+
+    def rows(diffs):
+        return [(3.0, 0.5, eye.Outcome("take", [d]), eye.Outcome("reject", [0.0])) for d in diffs]
+
+    assert eye.verdict(rows([-0.1, -0.2, -0.05])) == "his takes did worse than his rejects at every setting tried"
+    assert "beat his rejects across most" in eye.verdict(rows([0.4, 0.3, 0.5, 0.2]))
+    assert "inside the noise" in eye.verdict(rows([0.05, -0.1, -0.2, 0.02]))
+
+
+def test_an_outcome_with_no_trades_says_nothing():
+    from agent_desk.backtest import eye_test as eye
+
+    empty = eye.Outcome("take", [])
+    assert empty.trades == 0 and empty.avg_r is None and empty.win_rate is None

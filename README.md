@@ -254,6 +254,13 @@ real spreads and the hard risk checks. Long only.
 of 20 runs. The in sample years are worse and do not count anyway: the thresholds were fitted to
 Euan's labels on them. The 2024+ holdout has not been opened.
 
+**And there was nothing to reproduce.** The same report trades every labelled candidate identically
+and compares the ones Euan took with the ones he turned down: -0.12R against -0.03R, and his takes
+lose at ten of twelve target and stop settings. He labelled blind, so the calls cannot have been
+shaped by the outcome, which makes it a fair test. It is also the ceiling on the detector: copying
+an eye more faithfully cannot produce an edge the eye did not have. What it does not touch is the
+context the blind charts removed — the daily, round numbers, the week's open, the news.
+
 ## Setup attribution
 
 Every trade is tagged with the strategy it came from, so performance can be measured per setup.
