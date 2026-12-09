@@ -315,6 +315,10 @@ a less losing one.
 
 `--rebuild` rewrites either report from the saved backtests in seconds instead of re-running them.
 
+That finding is now a hard check: `risk.py` refuses an entry when no allowed session is open
+(`require_session`, `allowed_sessions` in `config/settings.toml`). It is the only rule in the desk
+that came out of a backtest rather than out of the playbook.
+
 ## Setup attribution
 
 Every trade is tagged with the strategy it came from, so performance can be measured per setup.

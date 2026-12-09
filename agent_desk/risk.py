@@ -11,6 +11,7 @@ import math
 from collections.abc import Mapping
 
 from agent_desk.config import RiskSettings
+from agent_desk.features import active_sessions
 from agent_desk.fx import quote_to_account_rate
 from agent_desk.schemas import PortfolioSnapshot, Quote, RiskCheck, RiskVerdict, TradeProposal
 
@@ -102,6 +103,17 @@ class RiskEngine:
             check("max_stop_atr", stop_atr <= L.max_stop_atr * (1 + 1e-9), f"stop {stop_atr:.2f}x daily ATR vs max {L.max_stop_atr:.2f}x")
         else:
             check("max_stop_atr", False, "no daily ATR to measure the stop against")
+
+        # the session gate. Measured, not assumed: across 2014-2023 on 28 pairs the same setup entered
+        # outside the main sessions averaged about 0.15R a trade worse than inside them, in both the
+        # in sample and the walk forward years (reports/backtest_session_flag_1h.md). Dead hours mean
+        # wide spreads and poor fills, and this is the cheapest way not to pay for them.
+        if L.require_session:
+            open_now = active_sessions(p.created_at)
+            wanted = [s for s in open_now if s in L.allowed_sessions]
+            check("session_open", bool(wanted),
+                  f"{', '.join(wanted)} open" if wanted else
+                  f"no allowed session open at {p.created_at:%H:%M} UTC")
 
         # 5. risk per trade
         risk_amount = p.units * p.stop_distance * conv

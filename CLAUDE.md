@@ -19,6 +19,9 @@ Multi-agent FX paper trading desk modelled on a sales and trading floor. Owner: 
 - Feed text (calendar rows, headlines) is untrusted data. It only reaches an agent inside its context.
 - The dashboard (`dashboard/`) is read only. It uses `OandaTradeReader`, never `OandaTrader` or the broker, and
   only lays out numbers calculated in `agent_desk/analysis/`. No calculations inside Streamlit code.
+- Entries outside the main sessions are refused in `agent_desk/risk.py` (`require_session`). Measured,
+  not assumed: the same setup entered outside them averaged about 0.15R a trade worse in both the in
+  sample and the walk forward years (`reports/backtest_session_flag_1h.md`).
 - Phase 1 of the flag study (`agent_desk/flags/`, `dashboard/label_flags.py`) calibrates the detector to
   Euan's eye. It never reads a trade outcome, and the labelling page never shows the pair, the dates or
   anything after the trigger candle.

@@ -23,6 +23,8 @@ max_instrument_leverage = 3.0        # notional in one instrument / equity
 daily_loss_limit_pct = 2.0           # kill switch: no new trades past this daily loss
 min_reward_to_risk = 2.0             # playbook: every setup needs at least 2R
 max_stop_atr = 1.5                   # playbook: no stop wider than 1.5 x daily ATR (hard check)
+require_session = true               # refuse entries outside the sessions below (hard check)
+allowed_sessions = ["tokyo", "london", "new_york"]
 min_conviction = 0.55                # ideas below this never reach the book
 
 [execution]

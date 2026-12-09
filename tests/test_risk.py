@@ -1,3 +1,5 @@
+from datetime import datetime, timezone
+
 import pytest
 
 from agent_desk.risk import RiskEngine, size_for_risk
@@ -125,3 +127,43 @@ def test_kill_switch_helper(engine):
     assert engine.daily_loss_limit(snap()) == 2_000.0
     assert not engine.kill_switch_hit(snap(equity=98_500, day_start=EQUITY))
     assert engine.kill_switch_hit(snap(equity=98_000, day_start=EQUITY))
+
+
+# ---------------------------------------------------------------- the session gate
+
+DEAD = datetime(2021, 6, 15, 22, 0, tzinfo=timezone.utc)     # after New York closes, before Tokyo
+#  the real gap is 21:00 to 00:00 UTC in summer: at 03:00 UTC Tokyo is open, which caught me out
+BUSY = datetime(2021, 6, 15, 14, 0, tzinfo=timezone.utc)     # London and New York both open
+LONDON = datetime(2021, 6, 15, 10, 0, tzinfo=timezone.utc)   # London open, Tokyo closed
+
+
+def test_a_trade_outside_every_session_is_refused(engine, quotes):
+    """Measured, not assumed: outside the main sessions the same setup averaged about 0.15R worse."""
+    verdict = engine.evaluate(proposal(created_at=DEAD), snap(), quotes, daily_atr=0.008)
+    assert "session_open" in failed(verdict)
+    assert not verdict.approved
+
+
+def test_a_trade_inside_a_session_passes_the_gate(engine, quotes):
+    verdict = engine.evaluate(proposal(created_at=BUSY), snap(), quotes, daily_atr=0.008)
+    assert "session_open" not in failed(verdict)
+    assert verdict.approved, verdict.summary()
+
+
+def test_the_gate_can_be_turned_off(quotes, limits):
+    off = RiskEngine(limits.model_copy(update={"require_session": False}), "GBP")
+    verdict = off.evaluate(proposal(created_at=DEAD), snap(), quotes, daily_atr=0.008)
+    assert "session_open" not in {c.name for c in verdict.checks}  # not even reported
+    assert verdict.approved
+
+
+def test_the_gate_can_be_narrowed_to_one_session(quotes, limits):
+    tokyo_only = RiskEngine(limits.model_copy(update={"allowed_sessions": ["tokyo"]}), "GBP")
+    assert "session_open" in failed(tokyo_only.evaluate(proposal(created_at=LONDON), snap(), quotes,
+                                                        daily_atr=0.008))
+
+
+def test_the_weekend_is_closed(engine, quotes):
+    saturday = datetime(2021, 6, 19, 14, 0, tzinfo=timezone.utc)
+    assert "session_open" in failed(engine.evaluate(proposal(created_at=saturday), snap(), quotes,
+                                                    daily_atr=0.008))

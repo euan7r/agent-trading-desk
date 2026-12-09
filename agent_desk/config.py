@@ -46,6 +46,8 @@ class RiskSettings(BaseModel):
     min_reward_to_risk: float = 2.0
     max_stop_atr: float = 1.5               # playbook: no stop wider than this x daily ATR
     min_conviction: float = 0.55
+    require_session: bool = True            # refuse entries outside the main sessions
+    allowed_sessions: list[str] = ["tokyo", "london", "new_york"]
 
 
 class ExecutionSettings(BaseModel):

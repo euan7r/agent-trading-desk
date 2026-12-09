@@ -206,7 +206,7 @@ def test_chain_holds_every_step_from_brief_to_r_multiple(desk_log):
     assert chain["gate"]["outcome"] == "agree"
     assert chain["critique"]["verdict"] == "reduce" and chain["conviction"] == pytest.approx(0.70)
     checks = {c["name"]: c["passed"] for c in chain["engine_checks"]}
-    assert chain["engine_approved"] is True and checks["max_stop_atr"] and checks["daily_loss_limit"] and len(checks) == 12
+    assert chain["engine_approved"] is True and checks["max_stop_atr"] and checks["session_open"] and checks["daily_loss_limit"] and len(checks) == 13
     assert chain["review"]["decision"] == "reduce"
     assert chain["size"]["advocate_reduced"] and chain["size"]["officer_reduced"]
     assert chain["size"]["units_final"] == eur.fill.units < chain["size"]["units_proposed"]
