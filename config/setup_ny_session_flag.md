@@ -58,3 +58,29 @@ The same flag detector, with no session condition, was run on three pairs in
 runs. This study changes the universe to 28 pairs, the level to the previous session's range, the
 stop to the far side of that range, and adds the session filter. If it comes out positive, the
 control run above is what says which of those four changes did it.
+
+---
+
+## Amendment, 2026-12-09: the same study on hourly bars
+
+Added after the 4 hour results were seen, and the reason matters. It is **not** that a number looked
+promising — every one of the sixteen cells came back as noise, New York included. It is that the 4
+hour run could not answer the question it was asked about Asia.
+
+The 4 hour grid is aligned to the New York close, so a bar closing inside Tokyo hours also sits
+inside the late European afternoon for part of the year. The Asia row in the 4 hour report is
+therefore "a bar that closed while Tokyo happened to be open", not a session study. Hourly bars
+close every hour and fall cleanly inside one session, so they can answer it.
+
+Everything else is held still: the same shape thresholds, the same previous-session range, the same
+stop below that range's low, 3R, long only, 0.5% fixed, 28 pairs, the same two periods, the holdout
+sealed.
+
+**One thing changes meaning and must not be glossed over.** The shape thresholds were fitted in
+phase 1 against windows of 80 *4 hour* bars. Applied to 80 *hourly* bars they describe a pole and a
+flag that take a fifth as long, measured against an hourly ATR. They are the same numbers on a
+different animal. This run is therefore not "the fitted detector on a faster clock" but a fresh
+hypothesis that happens to reuse those numbers, and it gets no credit from the phase 1 fitting.
+
+The control with no session condition is run here too, for the same reason as before: it is the only
+thing that says whether the session did anything or whether the timeframe did.
