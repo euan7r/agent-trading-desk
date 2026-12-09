@@ -27,6 +27,8 @@ def main(argv: list[str] | None = None) -> int:
     ses.add_argument("--start", type=date.fromisoformat, default=DEFAULT_START)
     ses.add_argument("--bootstrap", type=int, default=10_000, help="bootstrap resamples per result")
     ses.add_argument("--hourly", action="store_true", help="read signals and enter on hourly bars")
+    ses.add_argument("--rebuild", action="store_true",
+                     help="rewrite the report from the saved backtests, without running them again")
     rec = sub.add_parser("reclaim", help="the break and reclaim setup: writes reports/backtest_reclaim.md")
     rec.add_argument("--start", type=date.fromisoformat, default=DEFAULT_START)
     rec.add_argument("--bootstrap", type=int, default=10_000, help="bootstrap resamples per result")
@@ -57,7 +59,7 @@ def main(argv: list[str] | None = None) -> int:
         from agent_desk.backtest.session_report import run_session_study
 
         print(run_session_study(settings, History.open(), args.start, bootstrap_runs=args.bootstrap,
-                                hourly=args.hourly))
+                                hourly=args.hourly, rebuild=args.rebuild))
         return 0
 
     if args.command == "reclaim":

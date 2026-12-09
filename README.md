@@ -306,6 +306,15 @@ the no-session control's -0.05R, and -0.22R in sample against -0.17R. London bea
 periods. Every session is positive walk forward and negative in sample, control included, which says
 the periods differ and the sessions do not.
 
+On hourly bars, where a bar falls cleanly inside one session and Asia can be studied properly, New
+York is +0.09R in sample and -0.17R walk forward and loses to random entries in 15 of 20 runs. The
+one consistent effect is that **any** session filter beats no filter by about +0.15R in both periods
+— the control is the worst cell in the study. That is worth having as a rule (do not enter in dead
+hours, where spreads are wide and fills are poor) and it is not an edge: it takes a losing setup to
+a less losing one.
+
+`--rebuild` rewrites either report from the saved backtests in seconds instead of re-running them.
+
 ## Setup attribution
 
 Every trade is tagged with the strategy it came from, so performance can be measured per setup.

@@ -28,3 +28,4 @@ data/*.db-shm
 
 # Backtest: the report is committed, the holdout use log is local
 reports/holdout_uses.log
+data/*.pkl

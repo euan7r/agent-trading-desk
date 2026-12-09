@@ -83,7 +83,7 @@ def write_report(runs: list[Run], settings: Settings, h4, h1, path: Path = REPOR
                  baseline_runs: int = 20, hourly: bool = False) -> Path:
     by = {(r.session, r.target, r.period): r for r in runs}
     walk, sample = "Walk forward 2021-2023", "In sample 2014-2020"
-    ny = by[(*PRIMARY, walk)]
+    ny = by[(*PRIMARY, walk)]  # 3R New York: always present
     control = by[("No session condition (control)", PRIMARY[1], walk)]
     out: list[str] = []
     add = out.append
@@ -116,22 +116,32 @@ def write_report(runs: list[Run], settings: Settings, h4, h1, path: Path = REPOR
         add(f"New York's own interval runs {ny.sig.ci_low:+.2f} to {ny.sig.ci_high:+.2f} and includes zero: "
             "**not distinguishable from noise**.\n")
 
-    add("### Every session, both periods, both targets\n")
+    spread = "both targets" if len({r.target for r in runs}) > 1 else f"{PRIMARY[1]:.0f}R"
+    add(f"### Every session, both periods, {spread}\n")
     add(HEAD)
+    targets = sorted({r.target for r in runs})  # the hourly run does 3R only, so read what is there
     for period in PERIODS:
         for label in SESSIONS:
-            for target in TARGETS:
-                add(row(f"{period} · {label} · {target:.0f}R", by[(label, target, period)]))
+            for target in targets:
+                found = by.get((label, target, period))
+                if found is not None:
+                    add(row(f"{period} · {label} · {target:.0f}R", found))
     add("")
-    add("Three sessions were tested. A 95% interval is wrong one time in twenty, so across three sessions "
-        "and two targets roughly one nominally significant result is expected on noise alone, and a single "
-        "flagged cell means little by itself. New York was named in advance, which is the only reason its "
-        "number carries more weight than the others.\n")
+    cells = len(runs)
+    add(f"Three sessions and a control were tested over {cells} cells in all. A 95% interval is wrong one "
+        f"time in twenty, so about {cells * 0.05:.1f} nominally significant results are expected here on "
+        "noise alone, which is to say roughly one in three reports like this one will show a flagged cell "
+        "with nothing behind it. New York was named in advance, "
+        "which is the only reason its number carries more weight than the others.\n")
     asia = by[("Asia", PRIMARY[1], walk)].stats.trades
-    add(f"Asia fires {asia} times walk forward, which is more than New York does. The 4 hour grid is aligned "
-        "to the New York close, so a bar closing inside Tokyo hours also sits inside the late European "
-        "afternoon for some of the year; read the Asia row as \"a bar that closed while Tokyo was open\" "
-        "rather than as a clean Asian session study.\n")
+    if hourly:
+        add(f"Asia fires {asia} times walk forward. On hourly bars a bar falls cleanly inside one session, "
+            "so this row is a real Asian session study, which is the whole reason this run exists.\n")
+    else:
+        add(f"Asia fires {asia} times walk forward, which is more than New York does. The 4 hour grid is "
+            "aligned to the New York close, so a bar closing inside Tokyo hours also sits inside the late "
+            "European afternoon for some of the year; read the Asia row as \"a bar that closed while Tokyo "
+            "was open\" rather than as a clean Asian session study.\n")
 
     add("## Against random entries\n")
     base = random_baseline(ny.trades, h4, h1, settings, runs=baseline_runs)
@@ -156,9 +166,29 @@ def write_report(runs: list[Run], settings: Settings, h4, h1, path: Path = REPOR
     return path
 
 
+def runs_path(hourly: bool) -> Path:
+    return PROJECT_ROOT / "data" / f"session_runs{'_1h' if hourly else ''}.pkl"
+
+
+def save_runs(runs: list[Run], hourly: bool) -> Path:
+    """Keep the backtests on disk, so rewriting the report costs seconds rather than an hour."""
+    import pickle
+
+    path = runs_path(hourly)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(pickle.dumps(runs))
+    return path
+
+
+def load_runs(hourly: bool) -> list[Run]:
+    import pickle
+
+    return pickle.loads(runs_path(hourly).read_bytes())
+
+
 def run_session_study(settings: Settings, history, start: date = date(2014, 1, 1),
                       path: Path | None = None, bootstrap_runs: int = BOOTSTRAP_RUNS,
-                      hourly: bool = False) -> str:
+                      hourly: bool = False, rebuild: bool = False) -> str:
     """The 4 hour study, or the same thing on hourly bars when `hourly` is set.
 
     Hourly runs hand the engine the 1 hour series as its decision bars as well as its exit bars, so
@@ -169,6 +199,10 @@ def run_session_study(settings: Settings, history, start: date = date(2014, 1, 1
     h1 = {p: history.bars(p, "H1", start, end) for p in PAIRS}
     decide = h1 if hourly else {p: history.bars(p, "H4", start, end) for p in PAIRS}
     targets = (3.0,) if hourly else TARGETS  # the hourly run is slower; 3R is the primary anyway
-    runs = run_all(settings, daily, decide, h1, list(PAIRS), bootstrap_runs, targets)
+    if rebuild:
+        runs = load_runs(hourly)  # the backtests are on disk; only the writing is redone
+    else:
+        runs = run_all(settings, daily, decide, h1, list(PAIRS), bootstrap_runs, targets)
+        save_runs(runs, hourly)  # a formatting bug must never cost an hour of backtesting again
     return str(write_report(runs, settings, decide, h1, path or (HOURLY_REPORT if hourly else REPORT),
                             hourly=hourly))
