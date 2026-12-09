@@ -23,6 +23,10 @@ def main(argv: list[str] | None = None) -> int:
     pin = sub.add_parser("pin", help="the simple pin bar study (v2): writes reports/backtest_pin_v2.md")
     pin.add_argument("--start", type=date.fromisoformat, default=DEFAULT_START)
     pin.add_argument("--bootstrap", type=int, default=10_000, help="bootstrap resamples per result")
+    ses = sub.add_parser("session", help="the New York session flag: writes reports/backtest_session_flag.md")
+    ses.add_argument("--start", type=date.fromisoformat, default=DEFAULT_START)
+    ses.add_argument("--bootstrap", type=int, default=10_000, help="bootstrap resamples per result")
+    ses.add_argument("--hourly", action="store_true", help="read signals and enter on hourly bars")
     rec = sub.add_parser("reclaim", help="the break and reclaim setup: writes reports/backtest_reclaim.md")
     rec.add_argument("--start", type=date.fromisoformat, default=DEFAULT_START)
     rec.add_argument("--bootstrap", type=int, default=10_000, help="bootstrap resamples per result")
@@ -47,6 +51,13 @@ def main(argv: list[str] | None = None) -> int:
         counts = history.download(pairs, args.start)
         for name, n in counts.items():
             print(f"{name:<14}{n:>8,} bars")
+        return 0
+
+    if args.command == "session":
+        from agent_desk.backtest.session_report import run_session_study
+
+        print(run_session_study(settings, History.open(), args.start, bootstrap_runs=args.bootstrap,
+                                hourly=args.hourly))
         return 0
 
     if args.command == "reclaim":

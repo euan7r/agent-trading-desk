@@ -290,6 +290,22 @@ reclaim, stop at the manipulation day's low, 3R, 0.5% fixed, 28 pairs. Nothing i
 -0.42 to -0.05. It beat random entries in 0 of 20 runs. Every pre-registered variant lands in the
 same place. The 2024+ holdout is still sealed.
 
+### Session filters
+
+```
+python -m agent_desk.backtest session            # 4 hour bars
+python -m agent_desk.backtest session --hourly   # the same thing on hourly bars
+```
+
+The flag again, but gated on the session the trigger bar falls in, specified in
+`config/setup_ny_session_flag.md` before the data was looked at. A 4H close above the previous
+session's high, a flag, and the trigger inside New York. Stop below that session's low, 3R, 28 pairs.
+
+**Sixteen cells, none significant.** New York, the named hypothesis, gave +0.04R walk forward against
+the no-session control's -0.05R, and -0.22R in sample against -0.17R. London beat New York in both
+periods. Every session is positive walk forward and negative in sample, control included, which says
+the periods differ and the sessions do not.
+
 ## Setup attribution
 
 Every trade is tagged with the strategy it came from, so performance can be measured per setup.
